@@ -2,21 +2,49 @@
 
 ## Download CSA Lab for Windows
 
-For the authorized Start-only pilot, use the **5.6.8.5 Actions installer** from
-the exact build linked in the developer handoff. The public 5.6.0 installer
-below does not contain this correction. Public release remains HOLD.
+### Latest verified pilot installer: CSA Lab 5.6.8.5
 
-**[Download CSA-Lab-Setup.exe](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest/download/CSA-Lab-Setup.exe)**
+**[Download CSA Lab 5.6.8.5 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/43432657030/artifacts/14039979173)**
 
-[Release notes](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest)
+1. **Sign in to GitHub**, then open the download link above. On the
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/43432657030),
+   the same download is under **Artifacts → CSA-Lab-Setup**.
+2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
+3. Open CSA Lab and create a **new assessment** to obtain the updated Collector.
+
+The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. This packaging is for
+the Lab installer; the customer Join page still provides one directly executable
+Collector `.exe` or one-paste PowerShell/CMD Quick Run.
+
+Verified installer: **5.6.8.5**, built **2026-11-13 15:20:39 Europe/Tallinn**,
+from [source commit dc4810b](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/dc4810b117735d9cf925f814e6a99d0a77d553f2).
+SHA-256 of `CSA-Lab-Setup.exe`:
+
+```text
+611b3e295590b2c153762fa5a252817ddf3b0d50ec71885a0b60b2965b773855
+```
+
+**UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
+**HOLD** pending Architect review and project-manager HOME/LAB acceptance.
+Actions downloads require GitHub sign-in and are retained for a limited time.
+
+<details>
+<summary>Previous public release: CSA Lab 5.6.0</summary>
+
+The older public installer does not contain the 5.6.8.5 reliability correction.
+
+[Download the previous public installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest/download/CSA-Lab-Setup.exe)
+· [Release notes](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest)
 · [SHA-256 checksums](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest/download/SHA256SUMS.txt)
 · [Build information](https://github.com/raivomrx/CollectorSecurityAnalyzer/releases/latest/download/BUILD-INFO.md)
 
-The current installer is **CSA Lab 5.6.0** and is unsigned. After updating,
-create a new assessment to obtain the updated Collector package.
+</details>
 
-**5.6.8.5 is the Collector reliability candidate (UNSIGNED LAB ONLY)**, available from the
-[CSA Lab Build workflow](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/workflows/csa-lab-build.yml).
+### Collector reliability candidate
+
+**5.6.8.5** is available from the verified build above; the
+[CSA Lab Build workflow](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/workflows/csa-lab-build.yml)
+lists subsequent builds with their source commits and test results.
 The [reliability correction and acceptance guide](docs/sprint-5.6.8.5-reliability.md)
 documents renewable download limits, readable verified Quick Run, staged
 diagnostics, CVE product deadlines, cancellation and recovery checkpoints.
