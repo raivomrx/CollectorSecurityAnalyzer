@@ -98,7 +98,7 @@
       <div class="metric compact"><span>Software products identified for security analysis</span><strong>{{ model.softwareIntelligence.identifiedForSecurityAnalysis }} / {{ model.softwareIntelligence.endpointProductInstances }}</strong><small>Endpoint/product-version instances</small></div>
       {% set bridge = model.cveCoverageBridge %}
       {% if bridge.kpiB is defined %}
-      <div class="metric compact"><span>CVE coverage of independent scope</span><strong>{% if bridge.kpiB.total %}{{ bridge.kpiB.completed }} / {{ bridge.kpiB.total }}{% else %}NOT EVALUATED{% endif %}</strong><small>Includes {{ bridge.unresolvedCandidates }} unresolved candidates</small></div>
+      <div class="metric compact"><span>Independent software instances fully evaluated for CVEs</span><strong>{% if bridge.kpiB.total %}{{ bridge.kpiB.completed }} / {{ bridge.kpiB.total }}{% else %}NOT EVALUATED{% endif %}</strong><small>Includes {{ bridge.unresolvedCandidates }} unresolved candidates</small></div>
       {% endif %}
       <div class="metric compact"><span>Eligible software not fully evaluated</span><strong>{{ model.softwareVulnerabilityEvaluation.notFullyEvaluatedInstances }}</strong><small>Assessment limitation</small></div>
     </div>

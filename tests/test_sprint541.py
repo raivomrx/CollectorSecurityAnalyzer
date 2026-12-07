@@ -17,7 +17,7 @@ from csa_lab.unified_report import (
 )
 from cve.cache import NvdCache
 from cve.client import NvdClient
-from cve.cpe_resolver import CpeResolver
+from cve.cpe_resolver import CpeResolver, replace_cpe23_version
 from cve.exceptions import CveScanCancelled
 from cve.rate_limiter import SlidingWindowRateLimiter
 from cve.service import CveService
@@ -77,9 +77,13 @@ class CatalogClient:
         return []
 
     def get_cves(self, params: dict) -> list[dict]:
-        """Return no CVEs; this test verifies mapping and pipeline completion."""
+        """Supply a disjoint affected version for catalogue-confirmed queries."""
 
         self.cve_queries.append(params)
+        if "cpeName" in params:
+            return [{"cve": {"id": "CVE-2099-1541", "configurations": [{"cpeMatch": [{
+                "criteria": replace_cpe23_version(params["cpeName"], "0.1.0.0"), "vulnerable": True,
+            }]}]}}]
         return []
 
 

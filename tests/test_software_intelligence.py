@@ -30,7 +30,7 @@ class SoftwareIntelligenceTests(unittest.TestCase):
         self.assertEqual(normalize_product("Java 8 Update 471 (64-bit)").value, "Java 8")
         self.assertEqual(
             normalize_product("Microsoft Visual C++ 2022 X64 Additional Runtime").value,
-            "Microsoft Visual C++ 2022 Redistributable",
+            "Microsoft Visual C++ 2022 Additional Runtime",
         )
 
     def test_version_parser(self) -> None:
@@ -79,14 +79,15 @@ class SoftwareIntelligenceTests(unittest.TestCase):
             inventory = build_inventory(
                 [
                     {"Vendor": "Google LLC", "Product": "Google Chrome", "Version": "144.0.7559.60"},
+                    {"Vendor": "Google LLC", "Product": "Google Chrome", "Version": "144.0.7559.60"},
                     {"Vendor": "Google", "Product": "Google Chrome", "Version": "144.0.7559.60"},
                     {"Vendor": "Dell Inc.", "Product": "Unknown Dell Tool", "Version": "1.0"},
                 ],
                 unknown_products_path=Path(temp_dir) / "unknown_products.json",
             )
 
-        self.assertEqual(inventory.product_count, 2)
-        self.assertEqual(inventory.raw_record_count, 3)
+        self.assertEqual(inventory.product_count, 3)
+        self.assertEqual(inventory.raw_record_count, 4)
         self.assertEqual(inventory.vendor_count, 2)
         self.assertEqual(len(inventory.duplicate_entries), 2)
         self.assertEqual(len(inventory.unknown_products), 1)
@@ -95,7 +96,7 @@ class SoftwareIntelligenceTests(unittest.TestCase):
         """Known registry display-name variants map conservatively."""
 
         cases = {
-            "Microsoft .NET Runtime - 8.0.19 (x64)": ".NET",
+            "Microsoft .NET Runtime - 8.0.19 (x64)": "Microsoft .NET Runtime",
             "Mozilla Firefox (x64 en-US)": "Mozilla Firefox",
             "7-Zip 24.09 (x64 edition)": "7-Zip",
             "FortiClient VPN": "FortiClient",

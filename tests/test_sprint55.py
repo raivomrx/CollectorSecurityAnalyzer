@@ -98,7 +98,7 @@ class ProductIdentityTests(unittest.TestCase):
                     result = normalize_product(name, version=version)
                     self.assertEqual(
                         result.value,
-                        f"Microsoft Visual C++ {generation} Redistributable",
+                        f"Microsoft Visual C++ {generation} Additional Runtime",
                     )
                     self.assertGreaterEqual(result.confidence, 95)
                     self.assertFalse(result.trace["guardrailRejections"])

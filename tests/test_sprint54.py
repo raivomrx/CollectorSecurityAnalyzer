@@ -14,7 +14,7 @@ from csa_lab.secrets import NvdSecretStore
 from csa_lab.unified_report import _cve_security_order, _software_matrix
 from cve.cache import NvdCache
 from cve.client import NvdClient, NVD_CPE_ENDPOINT
-from cve.cpe_resolver import CpeResolver
+from cve.cpe_resolver import CpeResolver, replace_cpe23_version
 from cve.enrichment_service import VulnerabilityEnrichmentService
 from cve.models import ApplicabilityStatus
 from cve.providers.cve_program import CveProgramCache, CveProgramProvider
@@ -58,6 +58,10 @@ class PublicFixtureClient:
             return fixture("CVE-2021-40776-nvd.json")
         if ":premiere_pro:" in identity:
             return fixture("CVE-2020-9653-nvd.json")
+        if ":audacity:" in identity:
+            return [{"cve": {"id": "CVE-2099-1054", "configurations": [{"cpeMatch": [{
+                "criteria": replace_cpe23_version(identity, "1.0.0"), "vulnerable": True,
+            }]}]}}]
         return []
 
 

@@ -32,6 +32,8 @@ def analyzed_product(
     """Supply typed pipeline evidence, never prefill cveEvaluationStatus."""
 
     eligible = terminal != "NOT_ELIGIBLE"
+    if terminal == "COMPLETED" and not matches:
+        matches = ("NOT_AFFECTED",)
     product = SoftwareProduct(
         vendor="Fixture", product=name, version="2.4.2",
         normalized_vendor="fixture", normalized_product=name,
@@ -64,7 +66,7 @@ def analyzed_product(
         pipeline.product_mapping_status = "SUCCESS"
         pipeline.provider_query_status = "SUCCESS"
         # The production service derives version, result and terminal stages.
-        _complete_evaluation(pipeline, assessments, catalogued_version=True)
+        _complete_evaluation(pipeline, assessments)
         assert pipeline.terminal_status == terminal
     elif terminal == "FAILED":
         pipeline.product_mapping_status = "SUCCESS"

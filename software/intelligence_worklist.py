@@ -16,6 +16,7 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
     """Rank unresolved families by eligible impact, relevance and repetition."""
     grouped = {}
     for index, endpoint in enumerate(endpoints):
+        legacy_seen = set()
         for software in endpoint.get("softwareResults", []):
             pipe = software.get("cvePipeline", {})
             if pipe.get("terminalStatus") == "COMPLETED":
@@ -24,6 +25,11 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             product = str(software.get("normalizedProduct") or software.get("displayName") or "Unknown")
             version = str(software.get("normalizedVersion") or software.get("displayVersion") or "Unknown")
             identity = (vendor.casefold(), product.casefold(), version, software.get("architecture"))
+            if "observationCount" not in software:
+                # Legacy reports did not carry distinct installation observation counts.
+                if identity in legacy_seen:
+                    continue
+                legacy_seen.add(identity)
             row = grouped.setdefault(identity[:2], {
                 "canonicalVendor": vendor, "canonicalProduct": product,
                 "displayVariants": set(), "versions": set(), "endpointInstanceCount": 0,
