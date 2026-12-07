@@ -241,9 +241,7 @@
       "Evidence digest": item.evidenceDigest,
       "Capability gaps": String(item.capabilityGaps.length),
       "CVE analysis": item.cveAnalysisStatus,
-      "Unique CVEs": String(item.cveSummary?.uniqueCves ?? 0),
-      "Confirmed CVEs": String(item.cveSummary?.confirmedUniqueCves ?? 0),
-      "Possible CVEs": String(item.cveSummary?.possibleUniqueCves ?? 0),
+      "Identified CVEs for review": String(item.cveSummary?.identifiedCvesForReview ?? item.cveSummary?.uniqueCves ?? 0),
       "Severity counts": Object.entries(item.severityCounts).map(([key, value]) => `${key}: ${value}`).join(", ") || "None",
     };
     Object.entries(values).forEach(([label, value]) => {
@@ -287,11 +285,12 @@
         evaluation.version || "Unknown",
         `${evaluation.normalizationStatus} (${evaluation.normalizationConfidence}%)`,
         `${evaluation.productMappingStatus}; ${evaluation.cpe || `${evaluation.cpeCandidateCount || 0} candidate(s)`}`,
-        `${evaluation.provider || "NVD"}: ${evaluation.providerQueryStatus}`,
+        evaluation.discoveryTrace?.productDiscovery?.lookups?.map(lookup => `${lookup.provider}: ${lookup.status}`).join("; ")
+          || `${evaluation.provider || "NVD"}: ${evaluation.providerQueryStatus}`,
         evaluation.failureStage || "-",
         evaluation.failureReason || evaluation.reason || evaluation.providerReason || "-",
         evaluation.retryable ? "YES" : "NO",
-        `${evaluation.terminalStatus || evaluation.cveResultStatus} (${evaluation.confirmedCves || 0} confirmed)`,
+        `${evaluation.terminalStatus || evaluation.cveResultStatus} (${(evaluation.confirmedCves || 0) + (evaluation.possibleCves || 0)} for review)`,
       ];
       values.forEach((value) => {
         const cell = document.createElement("td");

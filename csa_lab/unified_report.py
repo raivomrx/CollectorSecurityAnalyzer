@@ -31,6 +31,8 @@ from evidence.administrative_privileges import administrative_privilege_posture
 from software.identity import canonical_family
 from software.intelligence_worklist import intelligence_worklist
 from software.scope import coverage_bridge
+from cve.discovery_metrics import discovery_metrics
+from cve.discovery_snapshot import safe_https
 
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 FRAMEWORK_ROOT = Path(__file__).resolve().parents[1] / "frameworks"
@@ -303,7 +305,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0.1",
+            "reportVersion": "CSA-5.7.0.2",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -903,7 +905,7 @@ def _aggregate_cve(
     coverage_complete = status == "COMPLETE" and eligible > 0 and not_evaluated == 0
     primary_display = (
         str(len(unique_ids))
-        if unique_ids or (status in {"COMPLETE", "PARTIAL"} and evaluated > 0)
+        if unique_ids or coverage_complete
         else "NOT EVALUATED"
     )
     return {
@@ -924,6 +926,9 @@ def _aggregate_cve(
         "primaryDisplay": primary_display,
         "evaluated": primary_display != "NOT EVALUATED",
         "uniqueCves": len(unique_ids),
+        "identifiedCvesForReview": len(unique_ids),
+        "affectedOrReviewInstallations": len({row["softwareAnchor"] for row in relationships}),
+        "productDiscoveryCoverage": discovery_metrics(endpoints),
         "confirmedUniqueCves": len(confirmed_ids),
         "confirmedProductCveRelationships": total(
             "confirmedProductCveRelationships"
@@ -989,7 +994,7 @@ def _cve_relationships(
                 match = str(cve.get("matchStatus", "NOT_EVALUATED"))
                 applicability = (
                     "CONFIRMED" if match in {"AFFECTED", "CONFIRMED"}
-                    else "POSSIBLE" if match in {"POSSIBLY_AFFECTED", "POSSIBLE"}
+                    else "POSSIBLE" if match in {"POSSIBLY_AFFECTED", "POSSIBLE", "REVIEW_REQUIRED"}
                     else "NOT_EVALUATED"
                 )
                 if applicability == "NOT_EVALUATED":
@@ -1010,6 +1015,7 @@ def _cve_relationships(
                         "severity": str(cve.get("severity", "UNKNOWN")).upper(),
                         "cvss": cve.get("cvssScore"),
                         "applicability": applicability,
+                        "reviewState": "AFFECTED" if applicability == "CONFIRMED" else "REVIEW_REQUIRED",
                         "rationale": str(cve.get("matchRationale", "")),
                         "affectedVersionRange": str(
                             cve.get("affectedVersionRange", "")
@@ -1024,15 +1030,16 @@ def _cve_relationships(
                             software.get("displayVersion") or "Unknown"
                         ),
                         "normalizedProduct": str(
-                            software.get("normalizedProduct") or "Unknown"
+                            software.get("normalizedProduct") or software.get("displayName") or "Unknown"
                         ),
                         "normalizedVendor": str(
-                            software.get("normalizedVendor") or "Unknown"
+                            software.get("normalizedVendor") or software.get("publisher") or "Unknown"
                         ),
                         "endpoint": endpoint["displayName"],
                         "endpointAnchor": endpoint["anchorId"],
                         "softwareAnchor": software_anchor,
                         "nvdUrl": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+                        "recordUrl": f"https://www.cve.org/CVERecord?id={cve_id}",
                         "cisaUrl": (
                             "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
                             if cve.get("cisaKev") else ""
@@ -1044,6 +1051,7 @@ def _cve_relationships(
                         "sourceResolution": dict(
                             cve.get("sourceResolution", {})
                         ),
+                        "discoveryEvidence": cve.get("discoveryEvidence", []),
                     }
                 )
     return sorted(
@@ -1216,7 +1224,7 @@ def _vendor_advisory_urls(cve: dict[str, Any]) -> list[str]:
         {
             url
             for url in urls
-            if url.casefold().startswith("https://")
+            if safe_https(url)
         }
     )
 
@@ -1236,6 +1244,7 @@ def _endpoint_cve_summary(endpoint: dict[str, Any]) -> dict[str, Any]:
             "possibleCveIds": sorted(possible),
             "uniqueCveIds": sorted(confirmed | possible),
             "uniqueCves": len(confirmed | possible),
+            "identifiedCvesForReview": len(confirmed | possible),
             "confirmedUniqueCves": len(confirmed),
             "possibleUniqueCves": len(possible),
             "cisaKevCveIds": sorted(reconciled["knownExploited"]),
@@ -2262,9 +2271,10 @@ def _vulnerability_exposure(
 ) -> list[dict[str, Any]]:
     """Group version-specific CVE exposure by software and installed version."""
 
-    grouped: dict[tuple[str, str], dict[str, Any]] = {}
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
     for relationship in _cve_relationships(endpoints):
-        key = (relationship["software"], relationship["installedVersion"])
+        key = (relationship["normalizedVendor"].casefold(), relationship["normalizedProduct"].casefold(),
+               relationship["installedVersion"])
         row = grouped.setdefault(
             key,
             {
@@ -2277,6 +2287,8 @@ def _vulnerability_exposure(
                 "possible": set(),
                 "highestCvss": None,
                 "knownExploited": set(),
+                "confirmedKnownExploited": set(),
+                "reviewRelationships": 0,
                 "softwareAnchors": set(),
             },
         )
@@ -2288,17 +2300,21 @@ def _vulnerability_exposure(
         cve_id = relationship["cveId"]
         previous = row["cves"].get(cve_id)
         if previous is None or relationship["applicability"] == "CONFIRMED":
-            row["cves"][cve_id] = relationship
+            row["cves"][cve_id] = {**relationship, "installations": previous["installations"] if previous else []}
+        row["cves"][cve_id]["installations"].append(relationship)
         if relationship["applicability"] == "CONFIRMED":
             row["confirmed"].add(cve_id)
             row["possible"].discard(cve_id)
         elif cve_id not in row["confirmed"]:
             row["possible"].add(cve_id)
+        row["reviewRelationships"] += relationship["applicability"] == "POSSIBLE"
         score = relationship.get("cvss")
         if score is not None:
             row["highestCvss"] = max(float(score), row["highestCvss"] or 0.0)
-        if relationship["knownExploited"] and relationship["applicability"] == "CONFIRMED":
+        if relationship["knownExploited"]:
             row["knownExploited"].add(cve_id)
+            if relationship["applicability"] == "CONFIRMED":
+                row["confirmedKnownExploited"].add(cve_id)
     result = []
     for row in grouped.values():
         result.append(
@@ -2315,6 +2331,8 @@ def _vulnerability_exposure(
                 "possible": len(row["possible"]),
                 "highestCvss": row["highestCvss"],
                 "knownExploited": len(row["knownExploited"]),
+                "confirmedKnownExploited": len(row["confirmedKnownExploited"]),
+                "reviewRelationships": row["reviewRelationships"],
                 "cves": sorted(row["cves"].values(), key=_cve_security_order),
                 "detailAnchor": sorted(row["softwareAnchors"])[0],
             }
@@ -2322,7 +2340,8 @@ def _vulnerability_exposure(
     return sorted(
         result,
         key=lambda item: (
-            -int(bool(item["knownExploited"])),
+            -int(bool(item["confirmedKnownExploited"])),
+            -int(bool(item["confirmed"])),
             -(item["highestCvss"] or 0),
             item["software"],
             item["installedVersion"],
@@ -2389,6 +2408,8 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
                     "highestCvss": None,
                     "lifecycleStatuses": set(),
                     "cveEvaluationStates": set(),
+                    "reviewIds": set(),
+                    "productDiscovery": False,
                     "remoteAccess": "remote" in name.casefold()
                     or name.casefold() in {"anydesk", "teamviewer", "screenconnect"},
                 },
@@ -2426,6 +2447,11 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
             }:
                 row["risk"].add("Lifecycle not evaluated")
             pipeline = software.get("cvePipeline", {})
+            row["productDiscovery"] |= bool(pipeline.get("discoveryTrace", {}).get("productDiscovery"))
+            row["reviewIds"].update(
+                item["cveId"] for item in software.get("cveDetails", [])
+                if item.get("cveId") and item.get("matchStatus") in {"AFFECTED", "CONFIRMED", "POSSIBLY_AFFECTED", "POSSIBLE", "REVIEW_REQUIRED"}
+            )
             mapping_status = str(
                 pipeline.get("productMappingStatus", "NOT_RUN")
             )
@@ -2459,7 +2485,11 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
                 {"name": name, "anchor": row["endpointLinks"][name]}
                 for name in sorted(row["installedOn"])
             ],
-            "cveStatus": _software_cve_status(row),
+            "cveStatus": (
+                f"{len(row['reviewIds'])} CVEs for review"
+                + (" · Assessment incomplete" if row["cveEvaluationStates"] != {"COMPLETED"} else "")
+                if row["productDiscovery"] and row["reviewIds"] else _software_cve_status(row)
+            ),
             "lifecycleStatus": (
                 "Outside vendor support"
                 if "OUT_OF_SUPPORT" in row["lifecycleStatuses"]

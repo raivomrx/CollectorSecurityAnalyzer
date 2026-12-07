@@ -123,7 +123,7 @@ def _admin_handler_factory(application: LabAdminServer):
     service = application.service
 
     class AdminHandler(BaseHTTPRequestHandler):
-        server_version = "CSA-Lab-Admin/5.7.0.1"
+        server_version = "CSA-Lab-Admin/5.7.0.2"
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:

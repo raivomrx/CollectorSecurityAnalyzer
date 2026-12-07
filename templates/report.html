@@ -454,11 +454,12 @@
           <div><span>Products with CPE</span><strong>{{ cve_summary.products_with_cpe }}</strong></div>
           <div><span>Products without CPE</span><strong>{{ cve_summary.products_without_cpe }}</strong></div>
           <div><span>Ambiguous CPE</span><strong>{{ cve_summary.ambiguous_cpe_matches }}</strong></div>
-          <div><span>Confirmed CVEs</span><strong>{{ cve_summary.confirmed_vulnerabilities }}</strong></div>
-          <div><span>Possible CVEs</span><strong>{{ cve_summary.possible_vulnerabilities }}</strong></div>
+          {% set review_count = cve_summary.assessments|selectattr("applicability.value", "in", ["AFFECTED", "POSSIBLY_AFFECTED"])|map(attribute="cve.cve_id")|unique|list|length %}
+          <div><span>Identified CVEs for review</span><strong>{{ review_count if review_count or cve_assessment.coverageComplete else "Not fully evaluated" }}</strong></div>
           <div><span>Not evaluated</span><strong>{{ cve_summary.not_evaluated }}</strong></div>
           <div><span>API errors</span><strong>{{ cve_summary.api_errors }}</strong></div>
         </div>
+        <details><summary>Technical CVE counts</summary><p>{{ cve_summary.confirmed_vulnerabilities }} affected and {{ cve_summary.possible_vulnerabilities }} review-required installation–CVE relationships.</p></details>
         {% if cve_enrichment %}
           <h3>Provider Status</h3>
           <div class="pill-row">
@@ -574,7 +575,7 @@
                   {% if item.applicability.value == "AFFECTED" %}
                     Confirmed affected
                   {% elif item.applicability.value == "POSSIBLY_AFFECTED" %}
-                    Possible - manual verification required
+                    Review applicability
                   {% elif item.applicability.value == "NOT_EVALUATED" %}
                     Could not be reliably evaluated
                   {% else %}
@@ -587,9 +588,9 @@
                 <td>{{ item.cve.description }}</td>
                 <td>{{ item.cve.published or "" }}</td>
                 <td>
-                  {% if item.cve.references %}
-                    <a href="{{ item.cve.references[0] }}">Reference</a>
-                  {% endif %}
+                  {% for reference in item.cve.references|map("safe_https")|select|list %}
+                    {% if loop.first %}<a href="{{ reference }}">Reference</a>{% endif %}
+                  {% endfor %}
                 </td>
                 <td>{{ item.reason }}</td>
               </tr>

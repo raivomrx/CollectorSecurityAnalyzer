@@ -33,6 +33,8 @@ jobs:
             dist/installer/CSA-Lab-Setup.exe
           $requiredRuntimeFiles = @(
             "dist/CSA-Lab/_internal/policies/windows_endpoint_default.json",
+            "dist/CSA-Lab/_internal/software/vulnerability_sources/cve-list.json.gz",
+            "dist/CSA-Lab/_internal/software/vulnerability_sources/node-core.json.gz",
             "dist/CSA-Lab/_internal/csa_lab/powershell/Start-CSACollector.ps1.in",
             "dist/CSA-Lab/_internal/csa_lab/powershell/Sign-CSALauncher.ps1",
             "dist/CSA-Lab/_internal/csa_lab/powershell/Sign-CSATrustObject.ps1",

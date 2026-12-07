@@ -1,0 +1,335 @@
+"""Independent product discovery and per-installation source resolution."""
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import re
+import zlib
+
+from cve.cna_applicability import evaluate_cna_applicability
+from cve.cpe_resolver import parse_cpe23_components
+from cve.discovery_identity import CNA_FAMILIES, DiscoveryIdentity, cna_family, discovery_identity
+from cve.discovery_snapshot import CVE_ID, MAX_FAMILY_ROWS, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot, safe_https, utc_date
+from cve.environment import architecture_identity, platform_matches
+from cve.exceptions import CveProductDeadline
+from cve.models import ApplicabilityStatus as Status, CveAssessment, CveDataQuality, CveRecord
+from cve.providers.cve_program import parse_cna_affected
+
+
+_STABLE_NODE = re.compile(r"(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})", re.ASCII)
+_STALE_AGE = timedelta(days=14)
+_SOURCE_FAMILIES = {"CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"})}
+
+
+@dataclass(slots=True)
+class DiscoveryResult:
+    identity: DiscoveryIdentity | None
+    rows: list[CveAssessment]
+    lookups: list[dict]
+
+
+class ProductDiscovery:
+    """Query versioned product indexes. Public data is read once per scan."""
+
+    def __init__(self, directory: Path = SNAPSHOT_DIRECTORY, *, now=None):
+        self.now = now or datetime.now(timezone.utc)
+        self.snapshots = {}
+        self.revisions = {}
+        for provider, file in SOURCE_FILES.items():
+            try:
+                document, digest = load_snapshot(directory / file, provider)
+                if utc_date(document["snapshotAt"]) > self.now:
+                    raise ValueError("Snapshot date in the future")
+            except (OSError, EOFError, ValueError, RecursionError, zlib.error):
+                continue
+            self.snapshots[provider] = document
+            self.revisions[provider] = digest
+        cna = self.snapshots.get("CVE_LIST_CNA", {})
+        fresh = cna and self.now - utc_date(cna["snapshotAt"]) <= _STALE_AGE
+        self.rejected = frozenset(cna.get("rejected", [])) if fresh else frozenset()
+
+    def checkpoint_scope(self):
+        return {
+            provider: {"sha256": self.revisions[provider],
+                       "stale": self.now - utc_date(snapshot["snapshotAt"]) > _STALE_AGE}
+            for provider, snapshot in self.snapshots.items()
+        }
+
+    def lookup(self, software, operating_system, control):
+        identity = discovery_identity(software, operating_system)
+        result = DiscoveryResult(identity, [], [])
+        for provider, families in _SOURCE_FAMILIES.items():
+            trace = {"provider": provider, "status": "NOT_ATTEMPTED", "records": 0}
+            result.lookups.append(trace)
+            if identity is None or identity.family not in families:
+                trace["reason"] = "IDENTITY_OUTSIDE_SOURCE_SCOPE"
+                continue
+            snapshot = self.snapshots.get(provider)
+            if snapshot is None:
+                trace.update(status="FAILED", reason="SNAPSHOT_UNAVAILABLE")
+                continue
+            trace.update(snapshotAt=snapshot["snapshotAt"], revision=snapshot["revision"],
+                         scope=identity.family, indexSha256=self.revisions[provider])
+            if identity.family not in snapshot["products"]:
+                trace["reason"] = "FAMILY_UNAVAILABLE_IN_SNAPSHOT"
+                continue
+            records = snapshot["products"][identity.family]
+            stale = self.now - utc_date(snapshot["snapshotAt"]) > _STALE_AGE
+            trace["status"] = "STALE" if stale else "COMPLETE" if records else "EMPTY"
+            for record in records[:MAX_FAMILY_ROWS]:
+                try:
+                    control.check()
+                except CveProductDeadline:
+                    trace.update(status="PARTIAL", reason="SOURCE_LOOKUP_DEADLINE")
+                    break
+                cve = record.get("id")
+                if not isinstance(cve, str) or not CVE_ID.fullmatch(cve):
+                    trace.update(status="PARTIAL", reason="MALFORMED_ADVISORY")
+                    continue
+                if (provider == "CVE_LIST_CNA" and not isinstance(record.get("affected"), list)
+                        or provider == "NODEJS_VENDOR" and not all(isinstance(record.get(key), str) for key in ("affected", "fixed"))):
+                    trace.update(status="PARTIAL", reason="MALFORMED_ADVISORY")
+                    continue
+                trace["records"] += 1
+                if cve in self.rejected:
+                    continue
+                outcome = (_cna_outcome(software, identity, record) if provider == "CVE_LIST_CNA"
+                           else _node_outcome(identity, record))
+                if outcome is None:
+                    continue
+                status, reason, code, fixed, ranges = outcome
+                if stale:
+                    if status == Status.NOT_AFFECTED:
+                        continue
+                    status, reason, code = Status.POSSIBLY_AFFECTED, "Advisory snapshot requires refresh", "PROVIDER_STALE"
+                result.rows.append(_assessment(software, identity, provider, record, trace,
+                                               status, reason, code, fixed, ranges, stale))
+            if len(records) > MAX_FAMILY_ROWS:
+                trace.update(status="PARTIAL", reason="SOURCE_RECORD_LIMIT")
+        return result
+
+
+def _known_constraints(identity, item):
+    """Preserve structured constraints when an advisory happens to include CPEs."""
+    conditional = any(item.get(key) for key in ("programFiles", "programRoutines", "modules",
+                                                "packageName", "packageURL", "collectionURL"))
+    cpes = item.get("cpes", [])
+    if not isinstance(cpes, list):
+        return None
+    cpe_scopes = []
+    for value in cpes:
+        cpe = parse_cpe23_components(value) if isinstance(value, str) else None
+        if cpe is None:
+            cpe_scopes.append(None)
+            continue
+        target = None if cpe.target_sw == "-" else (
+            True if cpe.target_sw == "*" else platform_matches(cpe.target_sw, identity.operating_system, exact_product=True)
+        )
+        arch = architecture_identity(cpe.target_hw)
+        architecture = (True if cpe.target_hw == "*" else arch == identity.architecture
+                        if arch and identity.architecture else None)
+        if target is False or architecture is False:
+            cpe_scopes.append(False)
+            continue
+        conditional_fields = (cpe.version, cpe.update, cpe.edition, cpe.language, cpe.sw_edition, cpe.other)
+        cpe_scopes.append(True if target is True and architecture is True
+                          and all(value == "*" for value in conditional_fields) else None)
+    if cpe_scopes and all(value is False for value in cpe_scopes):
+        return False
+    if conditional or (cpe_scopes and not all(value is True for value in cpe_scopes)):
+        return None
+    return True
+
+
+def _cna_outcome(software, identity, record):
+    if (identity.version.reason or not identity.version.interpreted
+            or not isinstance(record.get("affected"), list) or not record["affected"]):
+        return None
+    scoped = []
+    pending = []
+    exclusions = []
+    for item in record["affected"]:
+        authority = record.get("authority")
+        if not isinstance(item, dict) or not isinstance(authority, str):
+            return None
+        if cna_family(authority, str(item.get("vendor", "")), str(item.get("product", ""))) != identity.family:
+            return None
+        versions, platforms = item.get("versions", []), item.get("platforms", [])
+        if (not isinstance(platforms, list) or not all(isinstance(p, str) for p in platforms)
+                or not isinstance(versions, list) or any(
+                    not isinstance(v, dict) or not isinstance(v.get("version"), str)
+                    or not isinstance(v.get("changes", []), list)
+                    or not all(isinstance(change, dict) for change in v.get("changes", [])) for v in versions)):
+            return None
+        # Registry view alone cannot prove the bitness of a per-user app.
+        use_product = replace(software, architecture=identity.architecture if software.scope == "MACHINE" else None)
+        state = _known_constraints(replace(identity, architecture=use_product.architecture), item)
+        ranges = parse_cna_affected([{**item, "vendor": software.normalized_vendor,
+                                     "product": software.normalized_product}])
+        if authority.casefold() == "microsoft":
+            ranges = [replace(row, version_type="numeric") if row.version_type == "custom" else row for row in ranges]
+        if authority.casefold() == "psf" and identity.family == "cpython":
+            ranges = [
+                replace(row, version_type="cpython",
+                        version="*" if row.version == "0" and (row.less_than or row.less_than_or_equal) else row.version)
+                if row.version_type in {"python", "pep440", "cpython"} else row
+                for row in ranges
+            ]
+        if state is False:
+            exclusions.extend(ranges)
+        elif state is True:
+            scoped.extend(ranges)
+        else:
+            pending.extend(ranges)
+    status, reason, _ = evaluate_cna_applicability(use_product, scoped, identity.operating_system)
+    version_possible, _, _ = evaluate_cna_applicability(
+        use_product, [replace(row, platforms=[], modules=[]) for row in (*scoped, *pending)],
+        identity.operating_system,
+    )
+    if status == Status.AFFECTED and not pending:
+        code = "CNA_PRODUCT_AFFECTED"
+    elif version_possible == Status.AFFECTED and (pending or status == Status.NOT_EVALUATED):
+        status, reason, code = (Status.POSSIBLY_AFFECTED, "The CNA version range matches; platform or advisory conditions require verification",
+                                "ADVISORY_CONDITIONS_UNRESOLVED")
+    elif not pending and (status == Status.NOT_AFFECTED or exclusions and not scoped):
+        status, reason, code = Status.NOT_AFFECTED, reason if scoped else "Advisory platform or architecture is disjoint", "CNA_EXPLICIT_EXCLUSION"
+    else:
+        return None
+    evidence = [{"start": row.version, "lessThan": row.less_than, "lessThanOrEqual": row.less_than_or_equal,
+                 "scheme": row.version_type or identity.version.scheme, "status": row.status,
+                 "defaultStatus": row.default_status, "changes": row.changes, "platforms": row.platforms,
+                 "modules": row.modules} for row in (*scoped, *pending, *exclusions)]
+    return status, reason, code, None, evidence
+
+
+def _node_version(value):
+    match = _STABLE_NODE.fullmatch(value) if isinstance(value, str) else None
+    return tuple(map(int, match.groups())) if match else None
+
+
+def _node_term(installed, token):
+    wildcard = re.fullmatch(r"(\d{1,9})(?:\.(\d{1,9}))?\.[xX*]", token, re.ASCII)
+    if wildcard:
+        fields = tuple(int(value) for value in wildcard.groups() if value is not None)
+        return installed[:len(fields)] == fields
+    match = re.fullmatch(r"(>=|<=|>|<|=|\^|~)?(.+)", token)
+    bound = _node_version(match[2]) if match else None
+    if not bound:
+        return None
+    operator = match[1] or "="
+    if operator == "^":
+        significant = 0 if bound[0] else 1 if bound[1] else 2
+        return installed >= bound and installed[:significant + 1] == bound[:significant + 1]
+    if operator == "~":
+        return installed >= bound and installed[:2] == bound[:2]
+    return {"=": installed == bound, ">": installed > bound, ">=": installed >= bound,
+            "<": installed < bound, "<=": installed <= bound}[operator]
+
+
+def _node_range(installed, expression):
+    if not isinstance(expression, str) or not expression or len(expression) > 1024:
+        return None
+    groups = []
+    for clause in expression.split("||"):
+        terms = [_node_term(installed, term) for term in clause.split()]
+        groups.append(all(terms) if terms and None not in terms else None)
+    return True if True in groups else None if None in groups else False
+
+
+def _node_outcome(identity, record):
+    installed = _node_version(identity.version.interpreted)
+    if installed is None or identity.version.reason:
+        return None
+    affected = _node_range(installed, record.get("affected"))
+    fixed = _node_range(installed, record.get("fixed"))
+    if affected is not True and fixed is not True:
+        return None
+    platforms = record.get("platforms")
+    known = isinstance(platforms, list) and bool(platforms) and all(
+        isinstance(p, str) and p in {"all", "win32", "linux", "aix", "darwin", "freebsd", "openbsd", "sunos", "android"} for p in platforms
+    )
+    if known and not {"all", "win32"}.intersection(platforms):
+        status, reason, code = Status.NOT_AFFECTED, "Vendor documents a different platform", "VENDOR_PLATFORM_EXCLUSION"
+    elif known and fixed is True:
+        status, reason, code = Status.NOT_AFFECTED, "Installed release is in the vendor's patched range", "VENDOR_FIXED_RELEASE"
+    elif known and affected is True and fixed is False:
+        status, reason, code = Status.AFFECTED, "Vendor range includes the installed Windows release", "VENDOR_PRODUCT_AFFECTED"
+    elif affected is True:
+        status, reason, code = Status.POSSIBLY_AFFECTED, "Confirm the vendor platform and patched range", "ADVISORY_CONDITIONS_UNRESOLVED"
+    else:
+        return None
+    fixes = []
+    if isinstance(record.get("fixed"), str) and known and status == Status.AFFECTED:
+        for clause in record["fixed"].split("||"):
+            token = clause.strip()
+            candidate = _node_version(token[1:]) if token.startswith("^") else None
+            if candidate and candidate[0] == installed[0] and candidate > installed:
+                fixes.append(token[1:])
+    fix = min(fixes, key=_node_version) if fixes else None
+    return status, reason, code, fix, [{"scheme": "node-release", "affected": record.get("affected"),
+                                       "fixed": record.get("fixed"), "platforms": platforms}]
+
+
+def _assessment(software, identity, provider, row, lookup, status, reason, code, fixed, ranges, stale):
+    cve = row["id"]
+    references = [url for raw in row.get("references", []) if (url := safe_https(raw))] if isinstance(row.get("references"), list) else []
+    references.insert(0, f"https://www.cve.org/CVERecord?id={cve}")
+    cvss = row.get("cvss") if isinstance(row.get("cvss"), dict) else {}
+    score = cvss.get("baseScore")
+    if not isinstance(score, (int, float)) or isinstance(score, bool) or not 0 <= score <= 10:
+        score = None
+    severity = str(cvss.get("baseSeverity") or row.get("severity") or "UNKNOWN").upper()
+    if severity not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
+        severity = "UNKNOWN"
+    record = CveRecord(cve, "", utc_date(row.get("published")), utc_date(row.get("modified")),
+                       cvss.get("version") if score is not None else None, score, severity, None, [],
+                       references, [], provider, "Published", CveDataQuality.PARTIAL,
+                       vendor_advisory_urls=references[1:])
+    evidence = {
+        "provider": provider, "originalId": row.get("originalId", cve), "scope": identity.family,
+        "state": status.value, "reasonCode": code, "reason": reason, "ranges": ranges,
+        "versionSource": identity.version.source, "snapshotAt": lookup["snapshotAt"],
+        "revision": lookup["revision"], "recordUpdatedAt": row.get("modified"), "stale": stale,
+        "authority": row.get("authority", "Node.js Security WG"), "references": references,
+        "fixedVersion": fixed,
+    }
+    return CveAssessment(software, None, record, status, reason, 90 if status != Status.POSSIBLY_AFFECTED else 50,
+                         reason_code=code, operating_system=identity.operating_system, discovery_evidence=[evidence])
+
+
+def merge_assessments(nvd, independent, rejected):
+    """Resolve canonical CVEs in one installation while retaining source traces."""
+    grouped = {}
+    for row in (*nvd, *independent):
+        if row.cve.cve_id not in rejected and str(row.cve.vuln_status).casefold() != "rejected":
+            grouped.setdefault(row.cve.cve_id, []).append(row)
+    resolved = []
+    for rows in grouped.values():
+        if not any(row.discovery_evidence for row in rows):
+            resolved.append(rows[-1])
+            continue
+        authority = [row for row in rows if any(not entry["stale"] for entry in row.discovery_evidence)
+                     and row.applicability in {Status.AFFECTED, Status.NOT_AFFECTED}]
+        available = authority or rows
+        statuses = {row.applicability for row in available}
+        conflict = Status.AFFECTED in statuses and Status.NOT_AFFECTED in statuses
+        winner = next((row for row in available if row.applicability == Status.AFFECTED), None) or next(
+            (row for row in available if row.applicability == Status.NOT_AFFECTED), available[-1])
+        trace = []
+        for row in rows:
+            trace.extend(row.discovery_evidence or [{"provider": "NVD", "state": row.applicability.value,
+                                                     "reasonCode": row.reason_code, "reason": row.reason,
+                                                     "recordUpdatedAt": row.cve.last_modified.isoformat() if row.cve.last_modified else None,
+                                                     "references": [url for link in row.cve.references if (url := safe_https(link))]}])
+        cve = winner.cve
+        scores = next((row.cve for row in rows if row.cve.cvss_score is not None), cve) if cve.cvss_score is None else cve
+        merged_record = replace(cve, cvss_score=scores.cvss_score, cvss_version=scores.cvss_version,
+                                severity=scores.severity, vector=scores.vector,
+                                references=list(dict.fromkeys(url for entry in trace for url in entry["references"])),
+                                vendor_advisory_urls=list(dict.fromkeys(url for row in rows for link in row.cve.vendor_advisory_urls
+                                                                       if (url := safe_https(link)))))
+        if conflict:
+            winner = replace(winner, applicability=Status.POSSIBLY_AFFECTED, confidence=50,
+                             reason="Authoritative sources disagree on this installed version", reason_code="SOURCE_CONFLICT")
+        resolved.append(replace(winner, cve=merged_record, discovery_evidence=trace))
+    return resolved

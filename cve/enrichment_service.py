@@ -417,6 +417,21 @@ def _resolve_applicability_trust(
 ) -> tuple[ApplicabilityResolutionStatus, str, list[str]]:
     """Resolve source trust without treating missing data as disagreement."""
 
+    if assessment.discovery_evidence:
+        sources = sorted({item["provider"] for item in assessment.discovery_evidence})
+        if assessment.reason_code == "SOURCE_CONFLICT":
+            return ApplicabilityResolutionStatus.SOURCE_CONFLICT, assessment.reason, sources
+        if assessment.applicability == ApplicabilityStatus.AFFECTED:
+            authoritative = any(item["provider"] != "NVD" and item["state"] == "AFFECTED" and not item.get("stale")
+                                for item in assessment.discovery_evidence)
+            resolved = (ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED if authoritative
+                        else ApplicabilityResolutionStatus.NVD_CONFIRMED)
+            return resolved, assessment.reason, sources
+        if assessment.applicability == ApplicabilityStatus.POSSIBLY_AFFECTED:
+            return ApplicabilityResolutionStatus.POSSIBLE, assessment.reason, sources
+        if assessment.applicability == ApplicabilityStatus.NOT_AFFECTED:
+            return ApplicabilityResolutionStatus.NOT_AFFECTED, assessment.reason, sources
+
     has_applicability_conflict = any(
         item.conflict_type == ConflictType.AFFECTED_VERSION_DISAGREEMENT
         for item in conflicts

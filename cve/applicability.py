@@ -277,12 +277,19 @@ def _combine(operator: str, results: list[EvaluationResult]) -> EvaluationResult
             return excluded
         unknown = next((item for item in results if item.status != ApplicabilityStatus.AFFECTED), None)
         if unknown:
-            return _unknown(unknown.reason_code, f"AND constraint unresolved: {unknown.reason}", unknown.matched_criteria)
+            known_match = any(item.has_vulnerable_match for item in results)
+            reviewable_constraint = unknown.reason_code in {"PLATFORM_UNKNOWN", "ARCH_UNKNOWN", "EDITION_UNKNOWN"} or (
+                "Prerequisite application is outside" in unknown.reason or "cannot be confirmed" in unknown.reason
+            )
+            criteria = [criterion for item in results for criterion in item.matched_criteria] if known_match else unknown.matched_criteria
+            return replace(_unknown(unknown.reason_code, f"AND constraint unresolved: {unknown.reason}", criteria),
+                           has_vulnerable_match=known_match and reviewable_constraint)
         affected = results
     else:
         affected = [item for item in results if item.status == ApplicabilityStatus.AFFECTED and item.has_vulnerable_match]
         if not affected:
-            unknown = next((item for item in results if item.status == ApplicabilityStatus.NOT_EVALUATED), None)
+            unresolved = [item for item in results if item.status == ApplicabilityStatus.NOT_EVALUATED]
+            unknown = next((item for item in unresolved if item.has_vulnerable_match), unresolved[0] if unresolved else None)
             if unknown:
                 return unknown
             if all(item.status == ApplicabilityStatus.NOT_AFFECTED for item in results):

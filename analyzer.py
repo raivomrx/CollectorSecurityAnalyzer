@@ -30,6 +30,8 @@ from cve.client import NvdClient
 from cve.exceptions import CveScanCancelled
 from cve.cpe_resolver import CpeResolver
 from cve.enrichment_service import VulnerabilityEnrichmentService
+from cve.discovery_metrics import discovery_metrics
+from cve.discovery_snapshot import safe_https
 from cve.providers.cisa_kev import (
     CisaKevProvider,
     DEFAULT_KEV_CACHE_PATH,
@@ -377,9 +379,14 @@ def _cve_analysis_metadata(
             "provider": "NVD",
             "status": nvd_status,
             "evaluationCoverageStatus": "COMPLETE" if summary.coverage_complete else "PARTIAL",
-            "fullyEvaluatedInstances": summary.evaluated_products,
+            "fullyEvaluatedInstances": sum(
+                row.discovery_trace.get("productDiscovery", {}).get("nvdTerminalStatus", row.terminal_status) == "COMPLETED"
+                for row in summary.product_evaluations
+            ) if summary.product_evaluations else summary.evaluated_products,
             "eligibleInstances": summary.eligible_products,
-            "recordsLoaded": len({item.cve.cve_id for item in assessments}),
+            "recordsLoaded": len({item.cve.cve_id for item in assessments
+                                  if not item.discovery_evidence or any(row["provider"] == "NVD" for row in item.discovery_evidence)}),
+            "role": "PRODUCT_DISCOVERY",
             "usedStaleCache": False,
         }
     ]
@@ -388,6 +395,7 @@ def _cve_analysis_metadata(
             [
                 {
                     "provider": item.provider,
+                    "role": "CVE_ID_ENRICHMENT",
                     "status": (
                         "SUCCESS"
                         if item.succeeded and not item.partial
@@ -420,6 +428,14 @@ def _cve_analysis_metadata(
         completion.update(status="CANCELLED",scanComplete=False,coverageComplete=False)
     status = completion["status"]
     provider_coverage[0]["evaluationCoverageStatus"] = status
+    software_rows = _software_results(
+        context.software_inventory, assessments, lifecycle_results, scan_status=status, kev_ids=kev_ids,
+        product_evaluations=summary.product_evaluations, source_resolutions=source_resolutions,
+        priorities={
+            (_cve_product_key(item.base_assessment.software), item.base_assessment.cve.cve_id): item.priority.level.value
+            for item in (enrichment.assessments if enrichment is not None else [])
+        },
+    )
 
     return {
         **base_metadata,
@@ -435,6 +451,7 @@ def _cve_analysis_metadata(
             0, summary.eligible_products - summary.evaluated_products
         ),
         "uniqueCves": len(unique_ids),
+        "identifiedCvesForReview": len(unique_ids),
         "uniqueCveIds": sorted(unique_ids),
         "confirmedUniqueCves": len(confirmed_ids),
         "confirmedCveIds": sorted(confirmed_ids),
@@ -453,9 +470,8 @@ def _cve_analysis_metadata(
         ),
         "cisaKevCveIds": sorted(kev_ids),
         "coveragePercent": completion["coveragePercent"],
-        "sourceConflictCount": (
-            enrichment.conflict_count if enrichment is not None else 0
-        ),
+        "sourceConflictCount": max(enrichment.conflict_count if enrichment is not None else 0,
+                                   sum(item.reason_code == "SOURCE_CONFLICT" for item in assessments)),
         "sourceResolutionCounts": _source_resolution_counts(
             source_resolutions
         ),
@@ -464,19 +480,8 @@ def _cve_analysis_metadata(
             _product_evaluation_dict(item)
             for item in summary.product_evaluations
         ],
-        "softwareResults": _software_results(
-            context.software_inventory,
-            assessments,
-            lifecycle_results,
-            scan_status=status,
-            kev_ids=kev_ids,
-            product_evaluations=summary.product_evaluations,
-            source_resolutions=source_resolutions,
-            priorities={
-                (_cve_product_key(item.base_assessment.software), item.base_assessment.cve.cve_id): item.priority.level.value
-                for item in (enrichment.assessments if enrichment is not None else [])
-            },
-        ),
+        "productDiscoveryCoverage": discovery_metrics([{"softwareResults": software_rows}]),
+        "softwareResults": software_rows,
     }
 
 
@@ -532,6 +537,7 @@ def _software_results(
                     "severity": item.cve.severity,
                     "cvssScore": item.cve.cvss_score,
                     "matchStatus": item.applicability.value,
+                    "reviewState": "REVIEW_REQUIRED" if item.applicability.value == "POSSIBLY_AFFECTED" else item.applicability.value,
                     "matchRationale": item.reason,
                     "applicabilityReasonCode": getattr(item, "reason_code", None),
                     "affectedVersionRange": ", ".join(
@@ -539,11 +545,10 @@ def _software_results(
                     ),
                     "cisaKev": item.cve.cve_id in kev_ids,
                     "priority": (priorities or {}).get((instance_key, item.cve.cve_id)),
-                    "fixedVersions": [],
-                    "vendorAdvisoryUrls": list(
-                        item.cve.vendor_advisory_urls
-                    ),
-                    "references": list(item.cve.references),
+                    "fixedVersions": sorted({row["fixedVersion"] for row in item.discovery_evidence if row.get("fixedVersion")})
+                        if item.applicability.value == "AFFECTED" else [],
+                    "vendorAdvisoryUrls": [url for raw in item.cve.vendor_advisory_urls if (url := safe_https(raw))],
+                    "references": [url for raw in item.cve.references if (url := safe_https(raw))],
                     "publishedDate": (
                         item.cve.published.isoformat()
                         if item.cve.published
@@ -554,7 +559,9 @@ def _software_results(
                         if item.cve.last_modified
                         else None
                     ),
-                    "source": "NVD / assigning CNA" if item.reason_code == "CNA_STRUCTURED_VERSION" else "NVD",
+                    "source": item.cve.source_identifier if item.discovery_evidence else (
+                        "NVD / assigning CNA" if item.reason_code == "CNA_STRUCTURED_VERSION" else "NVD"),
+                    "discoveryEvidence": item.discovery_evidence,
                     "sourceResolution": resolution,
                 }
             )
@@ -566,6 +573,7 @@ def _software_results(
         )
         product_recognized = (
             product.confidence >= 95 or mapping_status == "SUCCESS"
+            or bool(pipeline and pipeline.discovery_trace.get("productDiscovery", {}).get("identified"))
         )
         lifecycle_evaluated = lifecycle_status in {
             "SUPPORTED",
@@ -614,6 +622,7 @@ def _software_results(
                 "identitySource": product.identity_source,
                 "normalizationTrace": product.normalization_trace,
                 "discoveryEligible": product.discovery_eligible,
+                "identifiedCvesForReview": len({item.cve.cve_id for item in confirmed + possible}),
                 "cpe": product.cpe,
                 "cvePipeline": (
                     _product_evaluation_dict(pipeline)
@@ -717,6 +726,15 @@ def _default_source_resolution(assessment: Any) -> dict[str, Any]:
     """Describe NVD-only trust when optional enrichment was not run."""
 
     applicability = assessment.applicability.value
+    if assessment.discovery_evidence:
+        sources = sorted({row["provider"] for row in assessment.discovery_evidence})
+        return {
+            "status": "SOURCE_CONFLICT" if assessment.reason_code == "SOURCE_CONFLICT" else {
+                "AFFECTED": "AUTHORITATIVE_CONFIRMED" if assessment.cve.source_identifier in sources and assessment.cve.source_identifier != "NVD" else "NVD_CONFIRMED",
+                "POSSIBLY_AFFECTED": "REVIEW_REQUIRED", "NOT_AFFECTED": "NOT_AFFECTED",
+            }.get(applicability, "NOT_EVALUATED"),
+            "rationale": assessment.reason, "authoritativeSources": sources,
+        }
     cna_used = assessment.reason_code == "CNA_STRUCTURED_VERSION"
     if cna_used:
         status = "AUTHORITATIVE_CONFIRMED" if applicability == "AFFECTED" else "NOT_AFFECTED"
@@ -956,13 +974,21 @@ def _run_cve_scan(
             minimum_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
             ambiguous_score_difference=int(cve_config.get("AmbiguousScoreDifference", 5)),
         )
+        from cve.discovery import ProductDiscovery
+        from cve.discovery_snapshot import SNAPSHOT_DIRECTORY
+        source_directory = Path(os.environ["CSA_DISCOVERY_SNAPSHOT_DIRECTORY"]) if os.getenv("CSA_DISCOVERY_SNAPSHOT_DIRECTORY") else SNAPSHOT_DIRECTORY
+        discovery_enabled = cve_config.get("IndependentDiscovery", True) and os.getenv("CSA_PRODUCT_DISCOVERY", "1") != "0"
+        discovery = ProductDiscovery(source_directory) if discovery_enabled else None
         service = CveService(
             client=client,
             resolver=resolver,
             minimum_cpe_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
+            discovery=discovery,
+            overall_deadline_seconds=float(cve_config.get("OverallDeadlineSeconds", 900)),
         )
         from cve.checkpoint import ProductCheckpoint,checkpoint_scope
-        checkpoint=(ProductCheckpoint(checkpoint_path,checkpoint_scope(context.raw_data,cve_config),
+        selected_sources = discovery.checkpoint_scope() if discovery is not None else None
+        checkpoint=(ProductCheckpoint(checkpoint_path,checkpoint_scope(context.raw_data,[cve_config, selected_sources]),
             ttl_seconds=int(cve_config.get("CacheTtlHours",24))*3600) if checkpoint_path is not None else None)
         context.cve_summary = service.scan_inventory(
             context.software_inventory,

@@ -50,6 +50,7 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             reason = str(pipe.get("terminalReasonCode") or "NO_AUTHORITATIVE_MAPPING")
             row["terminalReasons"][reason] += 1
             if instance_key := software.get("installationKey"):
+                discovery = pipe.get("discoveryTrace", {}).get("productDiscovery") or {}
                 row["instanceGaps"].append({
                     "endpointOrdinal": index + 1,
                     "installationKey": instance_key,
@@ -59,6 +60,7 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
                     "eligibilityStatus": pipe.get("eligibilityStatus", "NOT_EVALUATED"),
                     "terminalStatus": pipe.get("terminalStatus", "NOT_EVALUATED"),
                     "terminalReasonCode": reason,
+                    "sourceLookups": discovery.get("lookups", []),
                 })
             scope = software.get("componentScope", {})
             row["componentClassifications"][scope.get("classification", "INDEPENDENT_PRODUCT")] += 1

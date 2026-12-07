@@ -20,6 +20,7 @@ from frameworks.models import FrameworkEvaluation
 from risk import AuditFinding
 from compliance.models import ComplianceSummary
 from cve.enrichment_models import EnrichedCveScanSummary
+from cve.discovery_snapshot import safe_https
 from cve.models import ApplicabilityStatus, CveScanSummary
 from active_validation.evidence import validate_evidence
 from active_validation.serialization import active_run_to_dict
@@ -71,6 +72,7 @@ def generate_html_report(
     environment.filters["confidence_class"] = _confidence_class
     environment.filters["redact"] = lambda value: redact_value(value, privacy_mode)
     environment.filters["safe_reference"] = _safe_reference
+    environment.filters["safe_https"] = safe_https
     template = environment.get_template(REPORT_TEMPLATE)
     collection_quality = _build_collection_quality(collector_document, privacy_mode)
     if active_validation is not None:

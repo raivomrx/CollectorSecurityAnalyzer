@@ -123,9 +123,9 @@ class LabUiContractTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn("CVE analysis not fully evaluated", template)
-        self.assertIn("Detected CVEs", template)
-        self.assertIn("Confirmed CVEs", template)
-        self.assertIn("Possible CVEs", template)
+        self.assertIn("Identified CVEs for review", template)
+        self.assertNotIn("<span>Confirmed CVEs</span>", template)
+        self.assertNotIn("<span>Possible CVEs</span>", template)
         self.assertIn("Assessment Overview", template)
         self.assertNotIn("Fleet Dashboard", template)
         self.assertIn("remediation-table", template)

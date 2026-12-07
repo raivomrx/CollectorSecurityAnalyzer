@@ -120,16 +120,27 @@ def main():
     parser.add_argument('--as-of', type=datetime.fromisoformat, required=True)
     parser.add_argument('--supplement', type=Path)
     parser.add_argument('--supplement-as-of', type=datetime.fromisoformat)
+    parser.add_argument('--discovery-dir', type=Path, help='Add pinned independent product indexes explicitly')
+    parser.add_argument('--discovery-as-of', type=datetime.fromisoformat)
     parser.add_argument('--compare', type=Path, help='Earlier replay on the same input/snapshots')
     args = parser.parse_args()
     raw_bytes = args.evidence.read_bytes()
     raw = json.loads(raw_bytes)
     if bool(args.supplement) != bool(args.supplement_as_of):
         parser.error('Supply both --supplement and --supplement-as-of')
+    if bool(args.discovery_dir) != bool(args.discovery_as_of):
+        parser.error('Supply both --discovery-dir and --discovery-as-of')
     supplement = FrozenNvd(args.supplement, args.supplement_as_of) if args.supplement else None
     cache = FrozenNvd(args.cache, args.as_of, supplement)
     client = OfflineClient(cache=cache, api_key='synthetic-replay-mode-no-network')
-    service = CveService(client=client)
+    if args.discovery_dir:
+        from cve.discovery import ProductDiscovery
+        discovery = ProductDiscovery(args.discovery_dir, now=args.discovery_as_of)
+        if not discovery.revisions:
+            parser.error('No independent source indexes available for the replay')
+        service = CveService(client=client, discovery=discovery)
+    else:
+        service = CveService(client=client)
     runs = []
     try:
         for label in ('cold resolver', 'warm resolver'):
@@ -157,13 +168,29 @@ def main():
             observations=observations,
             rows=[asdict(item) for item in summary.product_evaluations],
             telemetry=summary.telemetry, runs=runs)
+        nvd_lookups = [item for item in summary.product_evaluations
+                       if item.eligibility_status == "ELIGIBLE" and item.provider_query_status == "SUCCESS"
+                       and not item.discovery_trace.get("nvdMalformedRows")]
+        output["nvdCompletedLookups"] = len(nvd_lookups)
+        if args.discovery_dir:
+            from analysis_context import AnalysisContext
+            from analyzer import _cve_analysis_metadata
+            metadata = _cve_analysis_metadata(AnalysisContext(raw, inventory, cve_summary=summary))
+            output["productDiscoveryCoverage"] = metadata["productDiscoveryCoverage"]
+            output["discoveryAsOf"] = args.discovery_as_of.isoformat()
+            output["sourceActions"] = sorted(
+                (entry["provider"], row.cve.cve_id, _product_key(row.software), row.applicability.value)
+                for row in summary.assessments for entry in row.discovery_evidence
+                if row.applicability.value in {"AFFECTED", "POSSIBLY_AFFECTED"}
+                and entry["state"] in {"AFFECTED", "POSSIBLY_AFFECTED"}
+            )
         args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False), encoding='utf-8')
         if args.compare:
             baseline = json.loads(args.compare.read_bytes())
             delta = compare(baseline, output)
             args.output.with_suffix('.delta.json').write_text(json.dumps(delta, indent=2, ensure_ascii=False), encoding='utf-8')
         print(json.dumps({key: output[key] for key in ('rawObservations', 'productRows', 'eligible', 'mapped', 'completed',
-                         'confirmedRelationships', 'confirmedUniqueCves', 'runs')} |
+                         'confirmedRelationships', 'confirmedUniqueCves', 'nvdCompletedLookups', 'runs')} |
                          {'missingPages': len(cache.misses)}))
     finally:
         client.session.close()

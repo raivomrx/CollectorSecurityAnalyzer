@@ -13,6 +13,8 @@ from typing import Any
 from cve.applicability import evaluate_applicability_result
 from cve.client import NvdClient
 from cve.cpe_resolver import CpeResolver, parse_cpe23_components, replace_cpe23_version
+from cve.control import AnalysisControl
+from cve.discovery import ProductDiscovery, merge_assessments
 from cve.environment import OS_KEYS, read_environment
 from cve.exceptions import CveScanCancelled, NvdRequestError
 from cve.models import (
@@ -43,6 +45,8 @@ class CveService:
         client: NvdClient | None = None,
         resolver: CpeResolver | None = None,
         minimum_cpe_confidence: int = 80,
+        discovery: ProductDiscovery | None = None,
+        overall_deadline_seconds: float = 900,
     ) -> None:
         """Create a CVE scanning service."""
 
@@ -52,6 +56,8 @@ class CveService:
             minimum_confidence=minimum_cpe_confidence,
         )
         self.minimum_cpe_confidence = minimum_cpe_confidence
+        self.discovery = discovery
+        self.overall_deadline_seconds = overall_deadline_seconds
 
     def scan_inventory(
         self,
@@ -64,6 +70,7 @@ class CveService:
         """Scan a software inventory for CVEs."""
 
         scan_started = time.perf_counter()
+        deadline = time.monotonic() + self.overall_deadline_seconds
         unique_products = _deduplicate(inventory.products)
         eligible_total = sum(1 for item in unique_products if _is_eligible(item))
         LOGGER.info("CVE scan started: %s unique software products", len(unique_products))
@@ -180,9 +187,19 @@ class CveService:
                 current_product=software.product,
                 current_version=software.version,
             )
+            nvd_assessments: list[CveAssessment] = []
+            previous_rows = list(assessment_rows.get(product_key, {}).values())
+            discovered = None
+            cancellation = None
             try:
+                AnalysisControl(cancel_event, deadline).check()
+                if self.discovery is not None:
+                    discovered = self.discovery.lookup(
+                        software, read_environment(raw_data, OS_KEYS),
+                        AnalysisControl(cancel_event, min(deadline, time.monotonic() + 2)),
+                    )
                 if isinstance(self.client,NvdClient):
-                    self.client.product_deadline=time.monotonic()+self.client.product_deadline_seconds
+                    self.client.product_deadline = min(deadline, time.monotonic() + self.client.product_deadline_seconds)
                     self.client._check_cancelled()
                 if software.normalization_trace.get("packageIdentity", {}).get("role") == "DESKTOP_BUNDLE":
                     _mark_terminal_failure(evaluation, stage="PRODUCT_SCOPE",
@@ -311,18 +328,20 @@ class CveService:
                     current_product=software.product,
                     current_version=software.version,
                 )
-                product_assessments = []
                 applicability_started = time.perf_counter()
                 for record in records:
                     if isinstance(self.client, NvdClient):
                         self.client._check_cancelled()
-                    assessment = _assess(software, cpe, record, raw_data)
-                    product_assessments.append(assessment)
+                    assessment = (_assess(software, cpe, record, raw_data, True) if self.discovery is not None
+                                  else _assess(software, cpe, record, raw_data))
+                    nvd_assessments.append(assessment)
                     assessment_rows.setdefault(product_key, {})[
                         assessment.cve.cve_id, assessment.applicability
                     ] = assessment
-                _complete_evaluation(evaluation, product_assessments,
-                                     malformed_rows=len(records) != len(cve_items))
+                malformed_rows = len(records) != len(cve_items)
+                _complete_evaluation(evaluation, nvd_assessments, malformed_rows=malformed_rows, strict=True)
+                if malformed_rows:
+                    evaluation.discovery_trace["nvdMalformedRows"] = True
                 if partial_provider_error:
                     reason = _safe_error_reason(partial_provider_error)
                     evaluation.terminal_status = "PARTIAL"
@@ -335,16 +354,14 @@ class CveService:
                         evaluation.cve_result_status = "NOT_EVALUATED"
                     errors.append(CveScanError(product_key, "PROVIDER_QUERY", reason, True))
                 applicability_seconds += time.perf_counter() - applicability_started
-                if evaluation.terminal_status == "COMPLETED":
-                    evaluated_products += 1
-                    evaluation.discovery_trace["checkpointCompletedAt"]=time.time()
+                if evaluation.terminal_status == "COMPLETED" and self.discovery is None:
                     assessment_rows[product_key] = {
-                        (row.cve.cve_id, row.applicability): row for row in product_assessments
+                        (row.cve.cve_id, row.applicability): row for row in nvd_assessments
                     }
             except CveScanCancelled as error:
                 _mark_terminal_failure(evaluation,stage="PROVIDER_QUERY",reason="Analysis cancelled; retry incomplete product",
                     reason_code=CveTerminalReason.ANALYSIS_CANCELLED,terminal_status="PARTIAL",retryable=True)
-                error.partial_summary = snapshot(True)
+                cancellation = error
                 raise
             except Exception as error:
                 evaluation.discovery_trace = getattr(error, "discovery_trace", evaluation.discovery_trace)
@@ -378,6 +395,15 @@ class CveService:
                     )
                 )
             finally:
+                if self.discovery is not None:
+                    rows = _reconcile_discovery(evaluation, nvd_assessments, discovered, self.discovery.rejected,
+                                                previous_rows, cancelled=cancellation is not None)
+                    assessment_rows[product_key] = {(row.cve.cve_id, row.applicability): row for row in rows}
+                if evaluation.terminal_status == "COMPLETED":
+                    evaluated_products += 1
+                    evaluation.discovery_trace["checkpointCompletedAt"] = time.time()
+                if cancellation is not None:
+                    cancellation.partial_summary = snapshot(True)
                 if checkpoint is not None:
                     save(evaluation.terminal_reason_code == "ANALYSIS_CANCELLED"
                          or bool(cancel_event is not None and cancel_event.is_set()))
@@ -416,6 +442,8 @@ class CveService:
             "applicabilityEvaluationSeconds": applicability_seconds,
             "providerErrors": summary.api_errors,
         }
+        if self.discovery is not None:
+            summary.telemetry["discoverySnapshots"] = self.discovery.revisions
         if checkpoint is not None: checkpoint.save(summary)
         return summary
 
@@ -462,6 +490,7 @@ def _assess(
     cpe,
     record: CveRecord,
     raw_data: dict[str, Any] | None,
+    review_prerequisites: bool = False,
 ) -> CveAssessment:
     """Create an applicability assessment."""
 
@@ -471,12 +500,15 @@ def _assess(
         record,
         raw_data,
     )
+    applicability = (ApplicabilityStatus.POSSIBLY_AFFECTED
+                     if review_prerequisites and result.status == ApplicabilityStatus.NOT_EVALUATED
+                     and result.has_vulnerable_match else result.status)
     LOGGER.info("CVE applicability: %s = %s", record.cve_id, result.status.value)
     return CveAssessment(
         software=software,
         cpe=cpe,
         cve=record,
-        applicability=result.status,
+        applicability=applicability,
         reason=result.reason,
         confidence=result.confidence,
         matched_criteria=result.matched_criteria,
@@ -538,19 +570,71 @@ def _summary(
     )
 
 
+def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, cancelled):
+    """Keep NVD trace separate from final version applicability."""
+    original_terminal = evaluation.terminal_status
+    status = evaluation.provider_query_status
+    if cancelled or evaluation.discovery_trace.get("nvdMalformedRows"):
+        status = "PARTIAL" if status in {"PARTIAL", "SUCCESS"} else status
+    if status == "SUCCESS":
+        status = "COMPLETE" if nvd else "EMPTY"
+    if status == "NOT_RUN":
+        status = "FAILED" if evaluation.product_mapping_status == "FAILED" else "NOT_ATTEMPTED"
+    lookups = [{"provider": "NVD", "status": status, "records": len(nvd),
+                "scope": evaluation.discovery_trace.get("providerQueryMode"),
+                "reason": evaluation.terminal_reason_code}]
+    if discovered:
+        lookups.extend(discovered.lookups)
+    evaluation.discovery_trace["productDiscovery"] = {
+        "identified": evaluation.product_mapping_status == "SUCCESS" or bool(discovered and discovered.identity),
+        "family": discovered.identity.family if discovered and discovered.identity else None,
+        "nvdTerminalStatus": original_terminal,
+        "nvdMapped": evaluation.product_mapping_status == "SUCCESS",
+        "lookups": lookups,
+    }
+    rows = merge_assessments(nvd, discovered.rows if discovered else [], rejected)
+    if status not in {"COMPLETE", "EMPTY"}:
+        evaluated_ids = {row.cve.cve_id for row in rows} | rejected
+        rows.extend(row for row in previous if row.cve.cve_id not in evaluated_ids)
+    relevant = [row for row in rows if row.reason_code != "PRODUCT_MISMATCH_CONFIRMED"]
+    evaluation.discovery_trace["productDiscovery"]["candidateRelationships"] = len(relevant)
+    evaluation.discovery_trace["productDiscovery"]["resolvedRelationships"] = sum(
+        row.applicability in {ApplicabilityStatus.AFFECTED, ApplicabilityStatus.NOT_AFFECTED} for row in relevant
+    )
+    if not rows and not nvd:
+        return rows
+    alternate = discovered and discovered.rows and any(row["status"] == "COMPLETE" for row in discovered.lookups)
+    complete_lookup = status in {"COMPLETE", "EMPTY"} or alternate
+    prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
+    _complete_evaluation(evaluation, rows, strict=True)
+    if cancelled or not complete_lookup:
+        evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason = prior
+        if prior[0] == "COMPLETED":
+            evaluation.terminal_status = "PARTIAL"
+        evaluation.version_evaluation_status = "PARTIAL"
+    if evaluation.terminal_status == "COMPLETED":
+        evaluation.failure_stage = None
+        evaluation.failure_reason = None
+    return rows
+
+
 def _complete_evaluation(
     evaluation: CveProductEvaluation,
     assessments: list[CveAssessment],
     *, malformed_rows: bool = False,
+    strict: bool = True,
 ) -> None:
     """Finalize version and result stages from parsed CVE assessments."""
 
     evaluation.applicability_reason_counts = dict(Counter(item.reason_code for item in assessments if item.reason_code))
     incomplete = malformed_rows or not assessments
+    unresolved_statuses = {ApplicabilityStatus.NOT_EVALUATED}
+    if strict:
+        unresolved_statuses.add(ApplicabilityStatus.POSSIBLY_AFFECTED)
     evaluation.version_evaluation_status = (
         "PARTIAL"
         if incomplete or any(
-            item.applicability == ApplicabilityStatus.NOT_EVALUATED
+            item.applicability in unresolved_statuses
             for item in assessments
         )
         else "SUCCESS"
@@ -589,7 +673,7 @@ def _complete_evaluation(
             (
                 item
                 for item in assessments
-                if item.applicability == ApplicabilityStatus.NOT_EVALUATED
+                if item.applicability in unresolved_statuses
             ),
             None,
         )

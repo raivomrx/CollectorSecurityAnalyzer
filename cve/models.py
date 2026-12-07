@@ -117,6 +117,7 @@ class CveAssessment:
     matched_criteria: list[str] = field(default_factory=list)
     reason_code: str | None = None
     operating_system: str | None = None
+    discovery_evidence: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)

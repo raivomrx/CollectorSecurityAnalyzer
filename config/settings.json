@@ -15,6 +15,8 @@
     "ApiKeyEnvironmentVariable": "NVD_API_KEY",
     "RequestTimeoutSeconds": 30,
     "ProductDeadlineSeconds": 60,
+    "OverallDeadlineSeconds": 900,
+    "IndependentDiscovery": true,
     "MaxRetries": 3,
     "CacheTtlHours": 24,
     "MinimumCpeConfidence": 80,

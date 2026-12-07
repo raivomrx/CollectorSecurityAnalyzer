@@ -378,8 +378,8 @@
 
   wireFilter(".vulnerability-filter", "[data-vulnerability-row]", "vulnerabilityFilter", (row, value) => {
     if (value === "all") return true;
-    if (value === "confirmed") return Number(row.dataset.confirmed) > 0;
-    if (value === "possible") return Number(row.dataset.possible) > 0;
+    if (value === "update-or-mitigate") return Number(row.dataset.confirmed) > 0;
+    if (value === "review-applicability") return Number(row.dataset.possible) > 0;
     if (value === "critical") return Number(row.dataset.critical) > 0;
     if (value === "high") return Number(row.dataset.high) > 0;
     return value === "known-exploited" && Number(row.dataset.kev) > 0;

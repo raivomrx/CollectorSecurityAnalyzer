@@ -95,7 +95,7 @@ class CpeResolver:
             software.normalized_vendor, software.normalized_product, software.version,
             software.vendor, software.product, software.architecture, operating_system,
             software.normalization_trace, self.discovery_aliases, self.mappings,
-            self.minimum_confidence, self.ambiguous_score_difference, '5.7.0.1',
+            self.minimum_confidence, self.ambiguous_score_difference, '5.7.0.2',
         ], sort_keys=True, default=str)
         cached = self._resolution_cache.get(cache_key)
         if cached is not None:
@@ -302,7 +302,7 @@ class CpeResolver:
         query = str(alias.get("query") or software.normalized_product).strip()
         identity = f"{software.normalized_vendor}|{software.normalized_product}|{query}".casefold()
         # Raw catalog entries are always ranked again under current rules.
-        trace["resolverRulesVersion"] = "5.7.0.1"
+        trace["resolverRulesVersion"] = "5.7.0.2"
         trace["identityRulesDigest"] = hashlib.sha256(json.dumps(alias, sort_keys=True).encode()).hexdigest()
         cache = getattr(self.client, "cache", None)
         catalog_record = getattr(cache, "get_cpe_catalog_record", None)
