@@ -106,6 +106,9 @@ def main():
                 mapped=row.product_mapping_status == "SUCCESS",
                 componentScope=getattr(software, "component_scope", {}),
                 source=row.discovery_trace.get("mappingEvidence") or row.mapping_source,
+                rationale=row.failure_reason or row.provider_reason or row.terminal_reason_code,
+                evaluationScope=dict(cpe=row.cpe, queryMode=row.discovery_trace.get("providerQueryMode"),
+                                     providerStatus=row.provider_query_status, rowsReceived=row.records_received),
                 versionEvidence=software.normalization_trace.get("version", {}),
             ))
         output = dict(inputSha256=hashlib.sha256(raw_bytes).hexdigest(),

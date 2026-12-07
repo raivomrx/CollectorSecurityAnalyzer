@@ -2,12 +2,12 @@
 
 ## Download CSA Lab for Windows
 
-### Latest verified pilot installer: CSA Lab 5.6.8.5
+### Latest verified pilot installer: CSA Lab 5.7.0
 
-**[Download CSA Lab 5.6.8.5 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/43432657030/artifacts/14039979173)**
+**[Download CSA Lab 5.7.0 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47783581968/artifacts/16044395207)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/43432657030),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47783581968),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open CSA Lab and create a **new assessment** to obtain the updated Collector.
@@ -16,12 +16,12 @@ The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. This packaging is fo
 the Lab installer; the customer Join page still provides one directly executable
 Collector `.exe` or one-paste PowerShell/CMD Quick Run.
 
-Verified installer: **5.6.8.5**, built **2026-11-13 15:20:39 Europe/Tallinn**,
-from [source commit dc4810b](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/dc4810b117735d9cf925f814e6a99d0a77d553f2).
+Verified installer **5.7.0**, built **2026-12-07 10:48:32 Europe/Tallinn**
+from [source commit 8cc38ee](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/8cc38ee81919e2ef91c296bffa239f949160a282).
 SHA-256 of `CSA-Lab-Setup.exe`:
 
 ```text
-611b3e295590b2c153762fa5a252817ddf3b0d50ec71885a0b60b2965b773855
+d59e8685f969164bf8570573827fb706636c3993088ef6bac8fc5d4ac7286314
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -40,22 +40,21 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 
 </details>
 
-### Collector reliability candidate
+### Pilot candidate history
 
-**5.6.8.5** is available from the verified build above; the
+The [5.7.0 coverage candidate notes](docs/sprint-5.7.0-coverage.md) describe
+package identity, source-backed CVE applicability and the frozen LAB comparison.
+The [previous 5.6.8.5 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/43432657030/artifacts/14039979173)
+remains available under its original build. The
 [CSA Lab Build workflow](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/workflows/csa-lab-build.yml)
-lists subsequent builds with their source commits and test results.
+lists builds with their source commits and test results.
 The [reliability correction and acceptance guide](docs/sprint-5.6.8.5-reliability.md)
 documents renewable download limits, readable verified Quick Run, staged
 diagnostics, CVE product deadlines, cancellation and recovery checkpoints.
-The [5.7.0 coverage candidate notes](docs/sprint-5.7.0-coverage.md) describe
-package identity, source-backed CVE applicability and the frozen LAB comparison.
 The [P0 live correction](docs/sprint-5.6.8.3-p0-live-fix.md) makes **Start Collector**
 prepare the customer Join page: one direct `.exe` download or one-paste Quick Run
 in PowerShell/CMD. No client code, manual unpacking or extra configuration.
 It uses the approved private assessor pilot and the same Collector engine.
-Install the exact candidate from the delivery handoff and create a new assessment.
-Public release and project-manager HOME/LAB acceptance remain HOLD/pending.
 
 Historical 5.6.8.3 behavior, replaced by that correction:
 The [5.6.8.3 Join journey](docs/sprint-5.6.8.3-join-portal.md) connects the
