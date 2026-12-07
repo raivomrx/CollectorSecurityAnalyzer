@@ -53,6 +53,12 @@ have attributed the first row's result to the other two observations in the
 report. The regression verifies the corrected report anchors, both coverage
 ratios, the worklist gap, and independent checkpoint recovery.
 
+A separate two-installation replay reproduced the order dependence on 5.7.0.
+The verified-first scan produced one confirmed relationship and the
+unverified-first scan produced zero. On 5.7.0.1, either order produced one
+confirmed relationship, one completed installation and one incomplete
+installation.
+
 To reproduce the replay, follow the [frozen replay procedure](sprint-5.7.0-coverage.md#reproduce-the-comparison)
 and use the current `scripts/Replay-CveCoverage.py` for both source revisions.
 Schema 2 matches raw observations across revisions, records installations

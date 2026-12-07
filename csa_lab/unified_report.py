@@ -2512,7 +2512,7 @@ def _software_intelligence_coverage(
     evaluated = sum(
         1
         for item in products
-        if _software_is_cve_eligible(item) and item.get("cvePipeline", {}).get("terminalStatus") == "COMPLETED"
+        if item.get("cvePipeline", {}).get("terminalStatus") == "COMPLETED"
     )
     terminal_counts = Counter(
         str(item.get("cvePipeline", {}).get("terminalStatus", "NOT_EVALUATED"))
