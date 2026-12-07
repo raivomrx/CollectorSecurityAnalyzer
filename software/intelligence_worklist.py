@@ -1,14 +1,21 @@
 """Privacy-minimized, family-grouped vulnerability-intelligence gap worklist."""
 
 from collections import Counter
+import re
 from typing import Any
+
+
+_PRIORITY_WORDS = re.compile(
+    r"\b(?:browser|chrome|firefox|edge|webview2?|onedrive|teams|office|malware|defender|security|"
+    r"vpn|remote|reader|acrobat|zip|driver|python|putty|nessus|wazuh)\b"
+    r"|\bnode\.js\b|\bvisual studio code\b", re.I,
+)
 
 
 def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Rank unresolved families by eligible impact, relevance and repetition."""
     grouped = {}
     for index, endpoint in enumerate(endpoints):
-        seen = set()
         for software in endpoint.get("softwareResults", []):
             pipe = software.get("cvePipeline", {})
             if pipe.get("terminalStatus") == "COMPLETED":
@@ -17,15 +24,13 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             product = str(software.get("normalizedProduct") or software.get("displayName") or "Unknown")
             version = str(software.get("normalizedVersion") or software.get("displayVersion") or "Unknown")
             identity = (vendor.casefold(), product.casefold(), version, software.get("architecture"))
-            if identity in seen:
-                continue
-            seen.add(identity)
             row = grouped.setdefault(identity[:2], {
                 "canonicalVendor": vendor, "canonicalProduct": product,
                 "displayVariants": set(), "versions": set(), "endpointInstanceCount": 0,
                 "eligibleInstanceCount": 0, "endpoints": set(), "terminalReasons": Counter(),
                 "candidateAuthoritativeSources": set(), "candidateCpeFamilies": set(),
                 "confidenceBlockers": set(), "retryable": False,
+                "componentClassifications": Counter(),
             })
             row["displayVariants"].add(str(software.get("displayName") or product))
             row["versions"].add(version)
@@ -33,9 +38,15 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             row["eligibleInstanceCount"] += int(pipe.get("eligibilityStatus") == "ELIGIBLE")
             row["endpoints"].add(index)
             row["terminalReasons"][str(pipe.get("terminalReasonCode") or "NO_AUTHORITATIVE_MAPPING")] += 1
+            scope = software.get("componentScope", {})
+            row["componentClassifications"][scope.get("classification", "INDEPENDENT_PRODUCT")] += 1
+            if scope.get("evidenceSource"):
+                row["candidateAuthoritativeSources"].add(scope["evidenceSource"])
             trace = pipe.get("discoveryTrace") or {}
             if trace.get("aliasSource"):
                 row["candidateAuthoritativeSources"].add(trace["aliasSource"])
+            if trace.get("mappingEvidence"):
+                row["candidateAuthoritativeSources"].add(trace["mappingEvidence"])
             if pipe.get("cpe"):
                 row["candidateCpeFamilies"].add(pipe["cpe"])
             for candidate in trace.get("topCandidates", []):
@@ -50,13 +61,11 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
     for row in grouped.values():
         reasons = dict(sorted(row.pop("terminalReasons").items()))
         row["terminalReasons"] = reasons
+        row["componentClassifications"] = dict(sorted(row["componentClassifications"].items()))
         row["endpointCount"] = len(row.pop("endpoints"))
         for key in ("displayVariants", "versions", "candidateAuthoritativeSources", "candidateCpeFamilies", "confidenceBlockers"):
             row[key] = sorted(row[key])
-        row["securityRelevance"] = any(token in row["canonicalProduct"].casefold() for token in (
-            "browser", "chrome", "firefox", "edge", "webview", "onedrive", "teams", "code", "office",
-            "malware", "defender", "security", "vpn", "remote", "reader", "acrobat", "zip", "driver",
-        ))
+        row["securityRelevance"] = bool(_PRIORITY_WORDS.search(row["canonicalProduct"]))
         row["recommendedResolverAction"] = (
             "Validate effective edition/platform and authoritative affected-version bounds."
             if any(key in reasons for key in ("APPLICABILITY_INCOMPLETE", "EDITION_UNKNOWN", "CPE_VERSION_NA")) else

@@ -1,0 +1,126 @@
+{
+  "10.0.11": {
+    "architecture": "x64",
+    "source": {
+      "metadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
+      "sha512": "4dbf26b0b78f55c5f59a46c3c81327b23a04f449f7ac6798204dcd19d99459258936daaede61d1b8c1ba523d6c26bf68bac86b3371d22e67cef235edbdc2f26c",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/10.0.11/windowsdesktop-runtime-10.0.11-win-x64.exe",
+      "manifestSha256": "3a8d8fa088a8f1e9f02323ebabd12db76c41ba3d7e3f1a93535716607d53baac"
+    },
+    "packages": {
+      "{96749152-c361-49e0-bac6-818f491b9276}": {
+        "role": "DESKTOP_BUNDLE",
+        "version": "10.0.11.50000"
+      },
+      "{e1510730-5a34-4ef3-b865-84351d8bf1ba}": {
+        "role": "HOST",
+        "version": "80.44.56884"
+      },
+      "{208d3fc0-b592-4221-8e53-6b21621e9951}": {
+        "role": "HOST_RESOLVER",
+        "version": "80.44.56884"
+      },
+      "{0b4f3ef1-06f1-46e4-b662-a33decc02141}": {
+        "role": "CORE_RUNTIME",
+        "version": "80.44.56884"
+      },
+      "{042fe0bf-0e19-47e0-8864-22f483c784e6}": {
+        "role": "DESKTOP_RUNTIME",
+        "version": "80.44.56884"
+      }
+    }
+  },
+  "6.0.9": {
+    "architecture": "x64",
+    "source": {
+      "metadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/6.0/releases.json",
+      "sha512": "28cc3d88e6fa54938177937118260e9129967246e30d2140fdb7a4a8e9e393efec689d6282edb6982853fd3ba27701239a8d1ee81a2dd28c93b186f1a3cb1b55",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/6.0.9/windowsdesktop-runtime-6.0.9-win-x64.exe",
+      "manifestSha256": "bb676a01513b482cf1affcd57ce12d4f3a1381fc026d05ffe1aac9163ea1b97e"
+    },
+    "packages": {
+      "{569b351b-451b-48db-a2c7-7beb63411666}": {
+        "role": "DESKTOP_BUNDLE",
+        "version": "6.0.9.31620"
+      },
+      "{0b4f742d-2d47-4e95-b756-402822d31c48}": {
+        "role": "CORE_RUNTIME",
+        "version": "48.39.47157"
+      },
+      "{fd10b803-97fd-4867-9753-8784bc35d2f8}": {
+        "role": "HOST_RESOLVER",
+        "version": "48.39.47157"
+      },
+      "{c30aba3f-32c0-43d1-b3b8-9aefd58a15d9}": {
+        "role": "HOST",
+        "version": "48.39.47157"
+      },
+      "{c1cd2fc1-92e6-4de2-89d8-6d309881856f}": {
+        "role": "DESKTOP_RUNTIME",
+        "version": "48.39.47171"
+      }
+    }
+  },
+  "8.0.19": {
+    "architecture": "x64",
+    "source": {
+      "metadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/8.0/releases.json",
+      "sha512": "73395ac04b47011ae3de694756873bffb68d65cf885b60c14ae0e7558fa666b8bab0043a8c6928148ff36a2208cdcf333a21e0960cdaa127d9e752b21891af22",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/8.0.19/windowsdesktop-runtime-8.0.19-win-x64.exe",
+      "manifestSha256": "7ffbde5561a971a7f2060db850c302a722f12af4fc3c350ae7fc27cbfc74d84a"
+    },
+    "packages": {
+      "{6b2575e2-0248-44c3-93f3-2eba040331ed}": {
+        "role": "DESKTOP_BUNDLE",
+        "version": "8.0.19.35118"
+      },
+      "{b9f7a454-0ccd-410c-a3e0-d1aac300f150}": {
+        "role": "CORE_RUNTIME",
+        "version": "64.76.37566"
+      },
+      "{69a17da9-300a-49b9-97f1-1eb7424570de}": {
+        "role": "HOST_RESOLVER",
+        "version": "64.76.37566"
+      },
+      "{b84443a1-be1b-4c5e-b834-e12133604b12}": {
+        "role": "HOST",
+        "version": "64.76.37566"
+      },
+      "{a6ea542c-884c-4fe7-89e4-8c28e14b601c}": {
+        "role": "DESKTOP_RUNTIME",
+        "version": "64.76.37602"
+      }
+    }
+  },
+  "9.0.7": {
+    "architecture": "x64",
+    "source": {
+      "metadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/9.0/releases.json",
+      "sha512": "b8c565d401aa1ed0ac8e531660e7b67dce481af7f9113816852a24fbc5ed06210787ebb8a47e576b57a8cd746279c2203569d11b2b4affe66ee0f80e26c64ae6",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/9.0.7/windowsdesktop-runtime-9.0.7-win-x64.exe",
+      "manifestSha256": "ebea7fcb98295e7efb83bdcdcd2841d42404a1b11e4013a97ebc6f17694f901c"
+    },
+    "packages": {
+      "{59aa3818-803e-4002-9605-c9c98f3366ea}": {
+        "role": "DESKTOP_BUNDLE",
+        "version": "9.0.7.35017"
+      },
+      "{1e385f99-81c4-4738-9336-4cb107ee3ecc}": {
+        "role": "CORE_RUNTIME",
+        "version": "72.28.35968"
+      },
+      "{1e4fa106-e70c-42c1-8f95-1e9364563d50}": {
+        "role": "HOST_RESOLVER",
+        "version": "72.28.35968"
+      },
+      "{0419550d-d358-47ee-a7d3-6fbdfd416e98}": {
+        "role": "HOST",
+        "version": "72.28.35968"
+      },
+      "{56fcf501-a7cf-42f8-b159-6b9f19090aed}": {
+        "role": "DESKTOP_RUNTIME",
+        "version": "72.28.35985"
+      }
+    }
+  }
+}

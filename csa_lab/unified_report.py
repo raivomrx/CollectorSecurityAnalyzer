@@ -29,6 +29,7 @@ from evidence.credential_posture import credential_posture
 from evidence.identity_posture import identity_posture
 from evidence.administrative_privileges import administrative_privilege_posture
 from software.intelligence_worklist import intelligence_worklist
+from software.scope import coverage_bridge
 
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 FRAMEWORK_ROOT = Path(__file__).resolve().parents[1] / "frameworks"
@@ -301,7 +302,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.6.8.5",
+            "reportVersion": "CSA-5.7.0",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -357,6 +358,7 @@ class UnifiedReportGenerator:
             "executiveEndpointMetrics": executive_endpoint_metrics,
             "administrativePrivileges": _administrative_privileges_summary(endpoints),
             "intelligenceWorklist": intelligence_worklist(endpoints),
+            "cveCoverageBridge": coverage_bridge(endpoints),
             "malwareProtection": {
                 "statusCounts": dict(sorted(status_summary["malwareProtection"].items())),
                 "activeCoverageEndpoints": sum(
@@ -529,8 +531,9 @@ class UnifiedReportGenerator:
         temporary.replace(output)
         digest = sha256_bytes(output.read_bytes())
         self.storage.write_json(assessment_id, ("reports", "unified", "intelligence-worklist.json"), {
-            "schemaVersion": "intelligence-worklist-1.0", "generatedAt": model["generatedAt"],
+            "schemaVersion": "intelligence-worklist-1.1", "generatedAt": model["generatedAt"],
             "families": model["intelligenceWorklist"],
+            "coverageBridge": model["cveCoverageBridge"],
         })
         self.storage.write_json(
             assessment_id,

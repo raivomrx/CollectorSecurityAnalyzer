@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from cve.enrichment_models import AffectedVersionRange
 from cve.environment import architecture_identity, platform_matches
 from cve.models import ApplicabilityStatus
 from software.models import SoftwareProduct
-from software.version import compare_applicability_versions, version_evidence
+from software.version import compare_applicability_versions, installed_version_evidence
 
 
 def evaluate_cna_applicability(
@@ -19,7 +20,7 @@ def evaluate_cna_applicability(
     matching = [item for item in affected if _product_matches(software, item)]
     if not matching:
         return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "CNA data does not cover the installed product")
-    evidence = version_evidence(software.vendor, software.product, software.version)
+    evidence = installed_version_evidence(software)
     if evidence.reason or evidence.interpreted is None:
         return _unknown(evidence.reason or "VERSION_INCOMPARABLE", "Installed version could not be established")
     installed = evidence.interpreted
@@ -162,3 +163,67 @@ def _key(value: str) -> str:
 
 def _unknown(code: str, reason: str) -> tuple[ApplicabilityStatus, str, int]:
     return ApplicabilityStatus.NOT_EVALUATED, f"{code}: {reason}", 30
+
+
+def evaluate_nvd_cna_version(software, record, identity, operating_system):
+    """Evaluate the assigning CNA's structured version data in an NVD response.
+
+    Called only for a matching, otherwise satisfied NVD criterion with no usable
+    version constraint. ADP data and prose descriptions cannot supply a range.
+    """
+    from cve.cpe_resolver import parse_cpe23_components
+    from cve.providers.cve_program import parse_cna_affected
+
+    source = str(record.source_identifier or "").casefold()
+    if not source or not operating_system or str(record.vuln_status).casefold() == "rejected":
+        return None
+    entries = []
+    for group in record.affected:
+        if not isinstance(group, dict) or str(group.get("source", "")).casefold() != source:
+            continue
+        data = group.get("affectedData")
+        if not isinstance(data, list):
+            return None
+        for item in data:
+            if not isinstance(item, dict):
+                return None
+            same_name = (_key(str(item.get("vendor", ""))) == _key(software.normalized_vendor)
+                         and _key(str(item.get("product", ""))) == _key(software.normalized_product))
+            cpes = item.get("cpes", [])
+            if not isinstance(cpes, list):
+                return None
+            parsed = [parse_cpe23_components(cpe) for cpe in cpes if isinstance(cpe, str)]
+            def same_family(cpe):
+                return cpe and (cpe.part, cpe.vendor, cpe.product) == (
+                    identity.part, identity.vendor, identity.product)
+            if not same_name and not any(map(same_family, parsed)):
+                continue
+            # Embedded CPEs are usable as identity assertions only. A constrained
+            # CPE cannot be silently flattened into a generic product range.
+            if cpes and (len(parsed) != len(cpes) or not all(
+                same_family(cpe) and all(getattr(cpe, field) == "*" for field in
+                    ("version", "update", "edition", "language", "sw_edition", "target_sw", "target_hw", "other"))
+                for cpe in parsed
+            )):
+                return None
+            if any(item.get(key) for key in ("programFiles", "programRoutines", "modules", "packageName", "collectionURL", "packageURL")):
+                return None
+            versions = item.get("versions")
+            platforms = item.get("platforms", [])
+            if (not isinstance(platforms, list) or not all(isinstance(p, str) for p in platforms)
+                    or not isinstance(versions, list) or not versions or any(
+                        not isinstance(v, dict) or not isinstance(v.get("version"), str)
+                        or ("changes" in v and (not isinstance(v["changes"], list)
+                            or not all(isinstance(change, dict) for change in v["changes"])))
+                        for v in versions)):
+                return None
+            # Use the already corroborated family rather than a loose CNA alias.
+            entries.append({**item, "vendor": software.normalized_vendor,
+                            "product": software.normalized_product})
+    ranges = parse_cna_affected(entries)
+    if source == "secure@microsoft.com" and software.normalized_vendor.casefold() == "microsoft":
+        # Microsoft uses "custom" for numeric product builds. Strict version
+        # comparison still rejects symbolic bounds and mismatched build widths.
+        ranges = [replace(row, version_type=None) if row.version_type == "custom" else row for row in ranges]
+    status, reason, confidence = evaluate_cna_applicability(software, ranges, operating_system)
+    return (status, reason, confidence) if status in {ApplicabilityStatus.AFFECTED, ApplicabilityStatus.NOT_AFFECTED} else None

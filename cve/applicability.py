@@ -7,10 +7,11 @@ import re
 from typing import Any
 
 from cve.cpe_resolver import ParsedCpe23, parse_cpe23_components
+from cve.cna_applicability import evaluate_nvd_cna_version
 from cve.environment import ARCH_KEYS, OS_KEYS, architecture_identity, environment_key, platform_matches, read_environment
 from cve.models import ApplicabilityStatus, CpeCandidate, CpeMatchStatus, CveRecord
 from software.models import SoftwareProduct
-from software.version import compare_applicability_versions, version_evidence
+from software.version import compare_applicability_versions, installed_version_evidence
 
 ENVIRONMENT_COMPONENTS = {
     "update": ("Update", "OSUpdate", "CpeUpdate"),
@@ -49,7 +50,7 @@ def evaluate_applicability_result(
     identity = parse_cpe23_components(cpe.cpe_name)
     if cpe.deprecated or cpe.match_status in {CpeMatchStatus.AMBIGUOUS, CpeMatchStatus.NOT_FOUND} or cpe.confidence < 80 or identity is None:
         return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "CPE product identity is uncertain")
-    version = version_evidence(software.vendor, software.product, software.version)
+    version = installed_version_evidence(software)
     if version.reason:
         return _unknown(version.reason, "Installed version evidence could not be established")
     if not cve.configurations:
@@ -114,7 +115,7 @@ def _evaluate_match(
             if vulnerable:
                 return _excluded("PRODUCT_MISMATCH_CONFIRMED", "Vulnerable criterion describes a different product", criteria)
             return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "Prerequisite application is outside the evaluated product", [criteria])
-        evidence = version_evidence(software.vendor, software.product, software.version)
+        evidence = installed_version_evidence(software)
         installed, scheme = evidence.interpreted, evidence.scheme
 
     exact = parsed.version
@@ -133,6 +134,15 @@ def _evaluate_match(
                    f"from {desktop_start} to before {match['versionEndExcluding']}, corroborating the NVD criterion",
         )
     environment_result = _evaluate_environment(parsed, software, identity, environment, criteria)
+    if (vulnerable and environment_result is None and exact in {"-", "*"}
+            and not any(key in match for key in (*START, *END))
+            and version.status == ApplicabilityStatus.NOT_EVALUATED
+            and version.reason_code in {"CPE_VERSION_NA", "APPLICABILITY_INCOMPLETE"}):
+        source_result = evaluate_nvd_cna_version(software, cve, identity, read_environment(environment, OS_KEYS))
+        if source_result:
+            status, reason, confidence = source_result
+            version = EvaluationResult(status, reason, confidence, [criteria],
+                status == ApplicabilityStatus.AFFECTED, "CNA_STRUCTURED_VERSION")
     return _combine("AND", [version, environment_result]) if environment_result else version
 
 
@@ -179,6 +189,9 @@ def _evaluate_version(
 ) -> EvaluationResult:
     if exact == "-" or any(match.get(key) == "-" for key in (*START, *END)):
         return _unknown("CPE_VERSION_NA", "CPE version has NA semantics", [criteria])
+    if (scheme in {"dotnet-release", "node-release"} and re.fullmatch(r"[0-9]+\.[0-9]+", exact)
+            and installed and installed.split(".")[:2] == exact.split(".")):
+        return _unknown("VERSION_INCOMPARABLE", "Exact family label does not specify a patch version", [criteria])
     starts, ends = ([key for key in keys if key in match] for keys in (START, END))
     if len(starts) > 1 or len(ends) > 1:
         return _unknown("APPLICABILITY_INCOMPLETE", "NVD range contains duplicate bounds", [criteria])
@@ -225,6 +238,12 @@ def _evaluate_environment(
     for component, keys in ENVIRONMENT_COMPONENTS.items():
         expected_value = getattr(parsed, component)
         if expected_value == "*":
+            continue
+        if (component == "sw_edition" and expected_value == "-"
+                and (identity.vendor, identity.product) == ("nodejs", "node.js")
+                and software.product.casefold() == "node.js"
+                and installed_version_evidence(software).source == "NODEJS_RELEASE_VERSION"):
+            # The official Node.js runtime has no software edition dimension.
             continue
         if component == "sw_edition" and parsed.part == "a" and identity.sw_edition not in {"*", "-"}:
             if expected_value != "-" and environment_key(identity.sw_edition) != environment_key(expected_value):

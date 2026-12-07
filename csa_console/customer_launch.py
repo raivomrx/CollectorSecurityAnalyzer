@@ -78,7 +78,9 @@ def single_file_commands(view):
 def render(name, view=None, *, network_options=None, development=False, activation_available=False):
     escape=html.escape
     body='<p>Käivitamiseks pöördu hindaja poole.</p>'
-    if view and view.get("singleFile"):
+    if view and view.get("finished"):
+        body = '<p>Collection is complete. Contact the assessor if you need to run Collector again.</p>'
+    elif view and view.get("singleFile"):
         start=commands(view)
         body=('<section><h2><span aria-hidden="true">⌘</span> PowerShell Quick Run <small>Recommended</small></h2>'
               '<p>Copy the command, paste it into PowerShell or CMD and press Enter.</p>'

@@ -16,7 +16,7 @@ from cve.client import NvdClient
 from cve.environment import OS_KEYS, architecture_identity, os_identity, platform_matches, read_environment
 from cve.models import CpeCandidate, CpeMatchStatus
 from software.models import SoftwareProduct
-from software.version import VersionEvidence, compare_applicability_versions, version_evidence
+from software.version import VersionEvidence, compare_applicability_versions, installed_version_evidence
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MAPPING_PATH = Path(__file__).resolve().parent.parent / "software" / "cpe_mappings.json"
@@ -90,12 +90,12 @@ class CpeResolver:
         """Resolve a product and retain the candidate decision for audit."""
 
         operating_system = _collector_os(raw_data)
-        installed = version_evidence(software.vendor, software.product, software.version)
+        installed = installed_version_evidence(software)
         cache_key = json.dumps([
             software.normalized_vendor, software.normalized_product, software.version,
             software.vendor, software.product, software.architecture, operating_system,
             software.normalization_trace, self.discovery_aliases, self.mappings,
-            self.minimum_confidence, self.ambiguous_score_difference, '5.6.6',
+            self.minimum_confidence, self.ambiguous_score_difference, '5.7.0',
         ], sort_keys=True, default=str)
         cached = self._resolution_cache.get(cache_key)
         if cached is not None:
@@ -103,7 +103,7 @@ class CpeResolver:
             return cached
 
         started = time.perf_counter()
-        local = self._resolve_local(software)
+        local = self._resolve_local(software, operating_system)
         self.metrics["localMappingSeconds"] += time.perf_counter() - started
         if local is not None:
             LOGGER.info(
@@ -119,6 +119,7 @@ class CpeResolver:
                 "normalizedProduct": software.normalized_product, "normalization": software.normalization_trace,
                 "queries": [], "candidateCount": 1, "selectedCandidate": local.cpe_name,
                 "confidence": local.confidence, "terminalStatus": "SUCCESS", "mappingSource": "LOCAL_MAPPING",
+                "mappingEvidence": self.mappings[f"{software.normalized_vendor}|{software.normalized_product}".casefold()].get("validation_source"),
             })
             self._resolution_cache[cache_key] = resolution
             return resolution
@@ -155,7 +156,8 @@ class CpeResolver:
                 None,
                 0,
                 "NO_RELIABLE_MAPPING",
-                "NVD candidates did not establish vendor, product and edition identity",
+                ("NVD returned no catalog rows for this query" if not trace["candidateCount"]
+                 else "NVD catalog rows failed vendor, product or edition verification"),
                 trace,
             )
             trace.update(terminalStatus=resolution.status, rejectionReason=resolution.reason)
@@ -239,12 +241,23 @@ class CpeResolver:
         self._resolution_cache[cache_key] = resolution
         return resolution
 
-    def _resolve_local(self, software: SoftwareProduct) -> CpeCandidate | None:
+    def _resolve_local(self, software: SoftwareProduct, operating_system=None) -> CpeCandidate | None:
         """Resolve using local audited mappings."""
 
         key = f"{software.normalized_vendor}|{software.normalized_product}".casefold()
         mapping = self.mappings.get(key)
         if not isinstance(mapping, dict):
+            return None
+        if mapping.get("requiredPackageRole") and software.normalization_trace.get("packageIdentity", {}).get("role") != mapping["requiredPackageRole"]:
+            return None
+        if mapping.get("observedPublisher") and software.vendor.casefold() != mapping["observedPublisher"].casefold():
+            return None
+        if mapping.get("observedName") and not (
+            software.product.casefold() == mapping["observedName"].casefold()
+            or software.product.casefold() == (mapping["observedName"] + " " + software.version).casefold()
+        ):
+            return None
+        if mapping.get("requiredOS") and platform_matches(mapping["requiredOS"], operating_system, exact_product=True) is not True:
             return None
         validated = bool(mapping.get("validated", False))
         confidence = int(mapping.get("confidence", 0))
@@ -289,7 +302,7 @@ class CpeResolver:
         query = str(alias.get("query") or software.normalized_product).strip()
         identity = f"{software.normalized_vendor}|{software.normalized_product}|{query}".casefold()
         # Raw catalog entries are always ranked again under current rules.
-        trace["resolverRulesVersion"] = "5.6"
+        trace["resolverRulesVersion"] = "5.7.0"
         trace["identityRulesDigest"] = hashlib.sha256(json.dumps(alias, sort_keys=True).encode()).hexdigest()
         cache = getattr(self.client, "cache", None)
         catalog_record = getattr(cache, "get_cpe_catalog_record", None)
@@ -368,7 +381,7 @@ class CpeResolver:
                 "vendorIdentity": "CONFIRMED" if confidence >= 45 else "NOT_CONFIRMED",
                 "productIdentity": "CONFIRMED" if reason is None else "NOT_CONFIRMED",
                 "installedVersionAvailable": bool(
-                    _catalog_version_matches(version_evidence(software.vendor, software.product, software.version), parsed)
+                    _catalog_version_matches(installed_version_evidence(software), parsed)
                 ),
                 "rejectionReason": reason,
             }

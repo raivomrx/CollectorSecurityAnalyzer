@@ -27,7 +27,7 @@ from cve.models import (
 )
 from cve.parser import parse_cve_items
 from software.models import SoftwareInventory, SoftwareProduct
-from software.version import compare_applicability_versions, version_evidence
+from software.version import compare_applicability_versions, installed_version_evidence
 
 LOGGER = logging.getLogger(__name__)
 CveProgressCallback = Callable[[dict[str, Any]], None]
@@ -77,17 +77,31 @@ class CveService:
         applicability_seconds = 0.0
         current: dict[str, Any] = {"current_product": "", "current_version": "", "products_processed": 0}
         previous=checkpoint.load() if checkpoint is not None else None
-        saved={row.product_key:row for row in previous.product_evaluations} if previous else {}
+        saved = {}
+        if previous:
+            for row in previous.product_evaluations:
+                completed_at = row.discovery_trace.get("checkpointCompletedAt", previous.telemetry["checkpointSavedAt"])
+                if (row.terminal_status in {"COMPLETED", "NOT_ELIGIBLE"}
+                        and 0 <= time.time() - completed_at < checkpoint.ttl_seconds):
+                    # Preserve expiry across repeated saves, including rows not
+                    # yet revisited when a resumed scan is cancelled again.
+                    row.discovery_trace["checkpointCompletedAt"] = completed_at
+                    saved[row.product_key] = row
         if previous: assessments.extend(previous.assessments)
         def snapshot(cancelled=False):
+            evaluations = {**saved, **{row.product_key: row for row in product_evaluations}}
+            rows = list(evaluations.values())
             unique={(_product_key(row.software),row.cve.cve_id,row.applicability.value):row for row in assessments}
             result=_summary(scanned_products=inventory.product_count,unique_products=len(unique_products),
-                eligible_products=eligible_total,evaluated_products=evaluated_products,
-                products_with_cpe=products_with_cpe,products_without_cpe=products_without_cpe,
+                eligible_products=eligible_total,
+                evaluated_products=sum(row.terminal_status == "COMPLETED" for row in rows),
+                products_with_cpe=sum(row.product_mapping_status == "SUCCESS" for row in rows),
+                products_without_cpe=sum(row.product_mapping_status != "SUCCESS" for row in rows),
                 ambiguous_cpe_matches=ambiguous,assessments=list(unique.values()),errors=errors,
-                product_evaluations=product_evaluations)
+                product_evaluations=rows)
             result.scan_complete=False;result.coverage_complete=False
-            result.telemetry.update(cancelled=cancelled,checkpointRecovered=bool(previous))
+            result.telemetry.update({**getattr(self.client, "metrics", {}), **getattr(self.resolver, "metrics", {})},
+                                    cancelled=cancelled, checkpointRecovered=bool(previous))
             return result
         def save(cancelled=False):
             result=snapshot(cancelled)
@@ -111,10 +125,8 @@ class CveService:
                 error=CveScanCancelled("CVE scan cancelled");error.partial_summary=save(True);raise error
             product_key = _product_key(software)
             eligible = _is_eligible(software)
-            retained=saved.get(product_key)
-            retained_at=(retained.discovery_trace.get("checkpointCompletedAt",previous.telemetry.get("checkpointSavedAt",0)) if retained else 0)
-            if (retained and retained.terminal_status in {"COMPLETED","NOT_ELIGIBLE"}
-                    and 0<=time.time()-retained_at<getattr(checkpoint,"ttl_seconds",86400)):
+            retained = saved.get(product_key)
+            if retained:
                 product_evaluations.append(retained)
                 if eligible:
                     eligible_products+=1; evaluated_products+=int(retained.terminal_status=="COMPLETED")
@@ -145,6 +157,7 @@ class CveService:
                 evaluation.terminal_reason_code = _ineligible_reason_code(
                     software
                 ).value
+                evaluation.discovery_trace["checkpointCompletedAt"] = time.time()
                 products_without_cpe += 1
                 continue
 
@@ -164,7 +177,13 @@ class CveService:
                 if isinstance(self.client,NvdClient):
                     self.client.product_deadline=time.monotonic()+self.client.product_deadline_seconds
                     self.client._check_cancelled()
-                version = version_evidence(software.vendor, software.product, software.version)
+                if software.normalization_trace.get("packageIdentity", {}).get("role") == "DESKTOP_BUNDLE":
+                    _mark_terminal_failure(evaluation, stage="PRODUCT_SCOPE",
+                        reason="Installer registration; assess its observed runtime and host payloads separately",
+                        reason_code=CveTerminalReason.UNSUPPORTED_COMPONENT)
+                    products_without_cpe += 1
+                    continue
+                version = installed_version_evidence(software)
                 comparison = compare_applicability_versions(version.interpreted, version.interpreted, version.scheme)
                 version_reason = version.reason or comparison.reason
                 if version_reason:
@@ -265,8 +284,15 @@ class CveService:
                 else:
                     query = {"virtualMatchString": replace_cpe23_version(cpe.cpe_name, "*") or cpe.cpe_name}
                     evaluation.discovery_trace["providerQueryMode"] = "FAMILY_RANGE"
-                cve_items = self.client.get_cves(query)
-                evaluation.provider_query_status = "SUCCESS"
+                partial_provider_error = None
+                try:
+                    cve_items = self.client.get_cves(query)
+                except NvdRequestError as error:
+                    cve_items = getattr(error, "partial_items", [])
+                    if not cve_items:
+                        raise
+                    partial_provider_error = error
+                evaluation.provider_query_status = "PARTIAL" if partial_provider_error else "SUCCESS"
                 evaluation.provider_reason = None
                 records = parse_cve_items(cve_items)
                 evaluation.records_received = len(records)
@@ -281,11 +307,24 @@ class CveService:
                 product_assessments = []
                 applicability_started = time.perf_counter()
                 for record in records:
+                    if isinstance(self.client, NvdClient):
+                        self.client._check_cancelled()
                     assessment = _assess(software, cpe, record, raw_data)
                     assessments.append(assessment)
                     product_assessments.append(assessment)
-                _complete_evaluation(evaluation, product_assessments, catalogued_version=catalogued_version,
+                _complete_evaluation(evaluation, product_assessments,
                                      malformed_rows=len(records) != len(cve_items))
+                if partial_provider_error:
+                    reason = _safe_error_reason(partial_provider_error)
+                    evaluation.terminal_status = "PARTIAL"
+                    evaluation.terminal_reason_code = _provider_reason_code(partial_provider_error, evaluation.discovery_trace).value
+                    evaluation.failure_stage = "PROVIDER_QUERY"
+                    evaluation.failure_reason = reason
+                    evaluation.retryable = True
+                    evaluation.version_evaluation_status = "PARTIAL"
+                    if not evaluation.confirmed_cves and not evaluation.possible_cves:
+                        evaluation.cve_result_status = "NOT_EVALUATED"
+                    errors.append(CveScanError(product_key, "PROVIDER_QUERY", reason, True))
                 applicability_seconds += time.perf_counter() - applicability_started
                 if evaluation.terminal_status == "COMPLETED":
                     evaluated_products += 1
@@ -294,7 +333,7 @@ class CveService:
             except CveScanCancelled as error:
                 _mark_terminal_failure(evaluation,stage="PROVIDER_QUERY",reason="Analysis cancelled; retry incomplete product",
                     reason_code=CveTerminalReason.ANALYSIS_CANCELLED,terminal_status="PARTIAL",retryable=True)
-                error.partial_summary=save(True)
+                error.partial_summary = snapshot(True)
                 raise
             except Exception as error:
                 evaluation.discovery_trace = getattr(error, "discovery_trace", evaluation.discovery_trace)
@@ -328,7 +367,9 @@ class CveService:
                     )
                 )
             finally:
-                save(bool(cancel_event is not None and cancel_event.is_set()))
+                if checkpoint is not None:
+                    save(evaluation.terminal_reason_code == "ANALYSIS_CANCELLED"
+                         or bool(cancel_event is not None and cancel_event.is_set()))
                 if isinstance(self.client,NvdClient): self.client.product_deadline=None
                 _notify(
                     progress_callback,
@@ -490,12 +531,12 @@ def _summary(
 def _complete_evaluation(
     evaluation: CveProductEvaluation,
     assessments: list[CveAssessment],
-    *, catalogued_version: bool = False, malformed_rows: bool = False,
+    *, malformed_rows: bool = False,
 ) -> None:
     """Finalize version and result stages from parsed CVE assessments."""
 
     evaluation.applicability_reason_counts = dict(Counter(item.reason_code for item in assessments if item.reason_code))
-    incomplete = malformed_rows or (not assessments and not catalogued_version)
+    incomplete = malformed_rows or not assessments
     evaluation.version_evaluation_status = (
         "PARTIAL"
         if incomplete or any(
@@ -547,7 +588,7 @@ def _complete_evaluation(
             "NO_CVE_ROWS" if not assessments and not malformed_rows else "APPLICABILITY_INCOMPLETE")
         evaluation.failure_stage = "VERSION_EVALUATION"
         evaluation.failure_reason = unresolved.reason if unresolved else (
-            "Provider returned no CVE rows for a family without confirmed installed-version catalogue evidence"
+            "Provider returned no CVE rows in the evaluated source scope"
             if not malformed_rows else "Provider returned rows that could not be evaluated")
     else:
         evaluation.terminal_status = "COMPLETED"

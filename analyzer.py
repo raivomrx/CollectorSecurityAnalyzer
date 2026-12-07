@@ -552,7 +552,7 @@ def _software_results(
                         if item.cve.last_modified
                         else None
                     ),
-                    "source": "NVD",
+                    "source": "NVD / assigning CNA" if item.reason_code == "CNA_STRUCTURED_VERSION" else "NVD",
                     "sourceResolution": resolution,
                 }
             )
@@ -593,6 +593,8 @@ def _software_results(
                 "displayVersion": product.version,
                 "publisher": product.vendor,
                 "architecture": product.architecture or "UNKNOWN",
+                "observationCount": product.observation_count,
+                "componentScope": product.component_scope,
                 "scope": product.scope,
                 "source": product.source,
                 "installDate": (
@@ -712,7 +714,12 @@ def _default_source_resolution(assessment: Any) -> dict[str, Any]:
     """Describe NVD-only trust when optional enrichment was not run."""
 
     applicability = assessment.applicability.value
-    if applicability == "AFFECTED" and assessment.cve.vendor_advisory_urls:
+    cna_used = assessment.reason_code == "CNA_STRUCTURED_VERSION"
+    if cna_used:
+        status = "AUTHORITATIVE_CONFIRMED" if applicability == "AFFECTED" else "NOT_AFFECTED"
+        rationale = assessment.reason
+        sources = ["NVD", "CNA"]
+    elif applicability == "AFFECTED" and assessment.cve.vendor_advisory_urls:
         status = "AUTHORITATIVE_CONFIRMED"
         rationale = (
             "NVD version applicability confirms the installed version and an "
@@ -739,8 +746,8 @@ def _default_source_resolution(assessment: Any) -> dict[str, Any]:
         "status": status,
         "rationale": rationale,
         "authoritativeSources": sources,
-        "cnaApplicability": "NOT_EVALUATED",
-        "cnaRationale": "CNA enrichment was not available",
+        "cnaApplicability": applicability if cna_used else "NOT_EVALUATED",
+        "cnaRationale": assessment.reason if cna_used else "CNA enrichment was not available",
         "conflicts": [],
     }
 

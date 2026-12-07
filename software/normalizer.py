@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from utils import parse_date
+from cve.environment import architecture_identity
 from software.models import NormalizationResult, SoftwareProduct
-from software.version import compare_applicability_versions, normalize_version, version_evidence
+from software.package_identity import DOTNET_TITLE, dotnet_package_identity
+from software.version import compare_applicability_versions, installed_version_evidence, normalize_version
 
 LOGGER = logging.getLogger(__name__)
 SOFTWARE_DIR = Path(__file__).resolve().parent
@@ -19,7 +21,7 @@ DEFAULT_VENDOR_ALIASES_PATH = SOFTWARE_DIR / "vendor_aliases.json"
 DEFAULT_PRODUCT_ALIASES_PATH = SOFTWARE_DIR / "product_aliases.json"
 DEFAULT_UNKNOWN_PRODUCTS_PATH = SOFTWARE_DIR / "unknown_products.json"
 FUZZY_THRESHOLD = 0.88
-NORMALIZATION_SCHEMA_VERSION = "software-identity-2.0"
+NORMALIZATION_SCHEMA_VERSION = "software-identity-2.1"
 PRODUCT_PATTERNS = (
     (r"^adobe illustrator(?:\s+\d{4})?\b", "Adobe Illustrator"),
     (r"^adobe premiere pro(?:\s+\d{4})?\b", "Adobe Premiere Pro"),
@@ -27,7 +29,6 @@ PRODUCT_PATTERNS = (
     (r"^vlc media player\b", "VLC media player"),
     (r"^irfanview(?:\s+[\d.]+)?\b", "IrfanView"),
     (r"^xampp\b", "XAMPP"),
-    (r"^microsoft \.net (?:runtime|sdk|host|desktop runtime)\b", ".NET"),
     (r"^mozilla firefox\b", "Mozilla Firefox"),
     (r"^7-zip\b", "7-Zip"),
     (r"^teamviewer\b", "TeamViewer"),
@@ -70,6 +71,13 @@ def normalize_product(
     """Normalize a software product name."""
 
     text = _clean_text(product)
+    if runtime := DOTNET_TITLE.fullmatch(text):
+        family = runtime["family"].replace(".NET Windows", "Windows")
+        canonical = "Microsoft " + family
+        return NormalizationResult(
+            canonical, 95, "exact_runtime_family",
+            _normalization_trace(canonical, ["Exact runtime or host product title"], [], 95),
+        )
     aliases = _load_aliases(aliases_path)
     visual_cpp = _visual_cpp_result(text, version)
     if visual_cpp is not None:
@@ -159,7 +167,7 @@ def normalize_software(
         normalized_vendor=vendor_result.value,
         normalized_product=product_result.value,
         normalized_version=normalize_version(version) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", raw_version) else raw_version,
-        architecture=architecture,
+        architecture=architecture_identity(architecture) or architecture,
         install_date=parse_date(install_date),
         cpe=None,
         confidence=confidence,
@@ -185,16 +193,23 @@ def normalize_software(
             "vendor": vendor_result.trace,
             "product": product_result.trace,
             "finalConfidence": confidence,
+            "rawArchitecture": architecture,
+            "architectureSource": "REGISTRY_VIEW" if source.startswith(("HKLM_", "HKCU_")) else "OBSERVED",
         },
     )
-    observed_version = version_evidence(software.vendor, software.product, software.version)
+    package = dotnet_package_identity(software)
+    if package:
+        software.architecture = package["architecture"]
+        software.normalization_trace["packageIdentity"] = package
+    observed_version = installed_version_evidence(software)
     software.normalization_trace["version"] = {
         "rawDisplayVersion": observed_version.raw,
         "interpretedVersion": observed_version.interpreted,
         "scheme": observed_version.scheme,
         "source": observed_version.source,
         "reasonCode": observed_version.reason or (
-            "CPYTHON_MSI_TITLE_MATCHED" if observed_version.source == "CPYTHON_WINDOWS_MSI" else "DISPLAY_VERSION_RECORDED"
+            "CPYTHON_MSI_TITLE_MATCHED" if observed_version.source == "CPYTHON_WINDOWS_MSI" else
+            "DOTNET_PACKAGE_MATCHED" if package else "DISPLAY_VERSION_RECORDED"
         ),
     }
 
@@ -449,7 +464,10 @@ def _visual_cpp_result(value: str, version: Any) -> NormalizationResult | None:
     generation = re.sub(r"\s+", "", match.group(1)).replace("–", "-")
     major = _version_major(version)
     expected = "11" if generation == "2012" else "12" if generation == "2013" else "14"
-    canonical = f"Microsoft Visual C++ {generation} Redistributable"
+    role = re.search(r"\b(minimum|additional) runtime\b", value, re.I)
+    canonical = f"Microsoft Visual C++ {generation} " + (
+        f"{role[1].title()} Runtime" if role else "Redistributable"
+    )
     if major and major != expected:
         return NormalizationResult(
             value=value,

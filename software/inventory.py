@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from dataclasses import replace
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from software.models import SoftwareInventory, SoftwareProduct
 from software.normalizer import DEFAULT_UNKNOWN_PRODUCTS_PATH, normalize_software
+from software.scope import classify_components
 
 
 def build_inventory(
@@ -25,8 +26,8 @@ def build_inventory(
         else _from_mapping(item, unknown_products_path)
         for item in items
     ]
-    duplicate_entries = _find_duplicates(collected)
-    products = _deduplicate(collected)
+    products, duplicate_entries = _reconcile(collected)
+    classify_components(products)
     vendor_count = len(
         {
             product.normalized_vendor
@@ -46,6 +47,7 @@ def build_inventory(
         collection_status=collection_status,
         collection_errors=[str(item) for item in collection_errors],
         raw_record_count=len(collected),
+        observations=collected,
     )
 
 
@@ -90,51 +92,17 @@ def _from_mapping(
     )
 
 
-def _find_duplicates(products: list[SoftwareProduct]) -> list[SoftwareProduct]:
-    """Return products with duplicate normalized vendor/product/version keys."""
-
-    keys = [
-        (
-            product.normalized_vendor,
-            product.normalized_product,
-            product.normalized_version,
-            product.architecture,
-            product.scope,
-        )
-        for product in products
-    ]
-    counts = Counter(keys)
-    return [
-        product
-        for product in products
-        if counts[
-            (
-                product.normalized_vendor,
-                product.normalized_product,
-                product.normalized_version,
-                product.architecture,
-                product.scope,
-            )
-        ]
-        > 1
-    ]
-
-
-def _deduplicate(products: list[SoftwareProduct]) -> list[SoftwareProduct]:
-    """Keep the first product for each normalized package identity."""
-
-    seen: set[tuple[str, str, str, str | None, str]] = set()
-    result: list[SoftwareProduct] = []
-    for product in products:
+def _reconcile(observations):
+    """Collapse identical uninstall observations and retain their multiplicity."""
+    groups = {}
+    for product in observations:
         key = (
-            product.normalized_vendor,
-            product.normalized_product,
-            product.normalized_version,
-            product.architecture,
-            product.scope,
+            product.vendor.casefold(), product.product.casefold(), product.version,
+            product.architecture, product.scope, product.source,
+            product.uninstall_key, product.install_location, product.install_date,
         )
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(product)
-    return result
+        groups.setdefault(key, []).append(product)
+    return (
+        [replace(items[0], observation_count=len(items)) for items in groups.values()],
+        [item for items in groups.values() if len(items) > 1 for item in items],
+    )

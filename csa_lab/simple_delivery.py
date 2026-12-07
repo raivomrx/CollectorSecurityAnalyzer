@@ -131,15 +131,29 @@ class SimpleDelivery:
                 self.last_error="CSA-START-BUILD-CHANGED"
         except ValueError:
             self.last_error="CSA-START-BUILD"
+        state = self.service.load_state(self.assessment_id)
+        if self._collection_finished(state):
+            return {"state": "FINISHED", "diagnosticCode": None, "diagnostics": self.diagnostics[-5:], "methods": [],
+                    "instruction": "Expected evidence received. Start a new assessment for a repeat test with fresh authorization."}
         return {"state":"PREPARATION_FAILED" if self.last_error else "READY","diagnostics":self.diagnostics[-5:],
                 "diagnosticCode":self.last_error, "methods":["EXE","QUICK_RUN_PROCESS_BYPASS"],
                 "assurance":"ASSESSOR_VERIFIED_PILOT", "binding":"DIRECT_LAN_SOURCE_ONE_USE",
                 "instruction":"Share this assessment's Join URL on the approved direct LAN. Both methods need no client preparation."
                     if not self.last_error else "Check Collector files and the approved direct LAN/source scope. Reinstall the verified build if files changed."}
 
+    def _collection_finished(self, state):
+        accepted = self.service.submissions.list_submissions(self.assessment_id)
+        devices = {row["deviceId"] for row in accepted
+                   if row.get("deviceId") and row.get("submissionId")
+                   and self.service.storage.path(self.assessment_id, "submissions", "accepted",
+                        row["submissionId"] + ".receipt.json").is_file()}
+        return len(devices) >= state.expected_endpoints
+
     def _view(self, source):
         with self.service._lock:
             state, session, root = self._current(source)
+            if self._collection_finished(state):
+                return {"finished": True}
             store = TrustedGrantStore(self.service.storage)
             source_digest = sha256_bytes(source.encode("ascii"))
             with store._transaction(session, create=True) as db:

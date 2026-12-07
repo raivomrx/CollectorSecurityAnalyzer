@@ -1,0 +1,192 @@
+"""Replay installed inventory against a frozen NVD SQLite snapshot, offline.
+
+Run this same script with PYTHONPATH pointing at each source revision. Missing
+pages are provider gaps, never empty responses. Outputs are private when the
+input is private. No endpoint data or credentials are sent to any provider.
+"""
+import argparse
+from dataclasses import asdict
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import time
+
+from csa_console.collector_package import COLLECTOR_VERSION
+from cve.cache import NvdCache
+from cve.client import NvdClient
+from cve.exceptions import NvdRequestError
+from cve.service import CveService, _product_key
+from software.inventory import build_inventory
+
+
+class FrozenNvd:
+    def __init__(self, path, as_of, supplement=None):
+        self.db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+        self.as_of = as_of
+        self.misses = set()
+        self.sources = set()
+        self.supplement = supplement
+
+    def get(self, key):
+        row = self.db.execute(
+            'SELECT response_json, created_at, expires_at FROM nvd_cache WHERE cache_key=?',
+            (key,),
+        ).fetchone()
+        if row and datetime.fromisoformat(row[1]) <= self.as_of < datetime.fromisoformat(row[2]):
+            self.sources.add((key, row[1], hashlib.sha256(row[0].encode()).hexdigest()))
+            return json.loads(row[0])
+        return self.supplement.get(key) if self.supplement else None
+
+    def get_cpe_catalog_record(self, identity):
+        row = self.db.execute(
+            'SELECT products_json, created_at, expires_at FROM cpe_catalog_v2 WHERE identity=?',
+            (identity,),
+        ).fetchone()
+        if row and datetime.fromisoformat(row[1]) <= self.as_of < datetime.fromisoformat(row[2]):
+            products = json.loads(row[0])
+            self.sources.add((identity, row[1], hashlib.sha256(row[0].encode()).hexdigest()))
+            return dict(products=products, state='FRESH', source='NVD_CPE_API',
+                        sourceVersion='2.0', createdAt=row[1], expiresAt=row[2], negative=not products)
+        return None
+
+
+class OfflineClient(NvdClient):
+    def _get_json(self, endpoint, params):
+        key = NvdCache.make_key(endpoint, params)
+        data = self.cache.get(key)
+        if data is None:
+            label = endpoint.split('/')[-2].upper()
+            self.cache.misses.add((label, json.dumps(params, sort_keys=True)))
+            raise NvdRequestError('Page absent from frozen snapshot', endpoint_label=label)
+        label = 'cpe' if '/cpes/' in endpoint else 'cve'
+        self.metrics[label + 'CacheHits'] += 1
+        return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ('evidence', 'cache', 'output'):
+        parser.add_argument('--' + arg, type=Path, required=True)
+    parser.add_argument('--as-of', type=datetime.fromisoformat, required=True)
+    parser.add_argument('--supplement', type=Path)
+    parser.add_argument('--supplement-as-of', type=datetime.fromisoformat)
+    parser.add_argument('--compare', type=Path, help='Earlier replay on the same input/snapshots')
+    args = parser.parse_args()
+    raw_bytes = args.evidence.read_bytes()
+    raw = json.loads(raw_bytes)
+    if bool(args.supplement) != bool(args.supplement_as_of):
+        parser.error('Supply both --supplement and --supplement-as-of')
+    supplement = FrozenNvd(args.supplement, args.supplement_as_of) if args.supplement else None
+    cache = FrozenNvd(args.cache, args.as_of, supplement)
+    client = OfflineClient(cache=cache, api_key='synthetic-replay-mode-no-network')
+    service = CveService(client=client)
+    runs = []
+    try:
+        for label in ('cold resolver', 'warm resolver'):
+            start = time.perf_counter()
+            inventory = build_inventory(raw['software']['items'],
+                                        unknown_products_path=args.output.with_suffix('.unknown.log'))
+            summary = service.scan_inventory(inventory, raw)
+            runs.append(dict(mode=label, seconds=round(time.perf_counter()-start, 3),
+                             completed=summary.evaluated_products, eligible=summary.eligible_products))
+        confirmed = sorted({(_product_key(row.software), row.cve.cve_id)
+                            for row in summary.assessments if row.applicability.value == 'AFFECTED'})
+        evaluations = {item.product_key: item for item in summary.product_evaluations}
+        observations = []
+        for software in inventory.products:
+            row = evaluations[_product_key(software)]
+            observations.append(dict(
+                identity=[software.vendor, software.product, software.version,
+                          software.normalization_trace.get("rawArchitecture", software.architecture), software.scope],
+                productKey=row.product_key, observedCount=getattr(software, "observation_count", 1),
+                architecture=software.architecture, state=row.terminal_status, reason=row.terminal_reason_code,
+                eligible=row.eligibility_status == "ELIGIBLE",
+                mapped=row.product_mapping_status == "SUCCESS",
+                componentScope=getattr(software, "component_scope", {}),
+                source=row.discovery_trace.get("mappingEvidence") or row.mapping_source,
+                versionEvidence=software.normalization_trace.get("version", {}),
+            ))
+        output = dict(inputSha256=hashlib.sha256(raw_bytes).hexdigest(),
+            replaySchemaVersion=1,
+            engineVersion=COLLECTOR_VERSION,
+            snapshotAsOf=args.as_of.isoformat(), rawObservations=len(raw['software']['items']),
+            supplementAsOf=args.supplement_as_of.isoformat() if supplement else None,
+            productRows=inventory.product_count, eligible=summary.eligible_products,
+            mapped=summary.products_with_cpe, completed=summary.evaluated_products,
+            confirmed=confirmed, sources=sorted(cache.sources), missingPages=sorted(cache.misses),
+            supplementalSources=sorted(supplement.sources) if supplement else [],
+            observations=observations,
+            rows=[asdict(item) for item in summary.product_evaluations],
+            telemetry=summary.telemetry, runs=runs)
+        args.output.write_text(json.dumps(output, indent=2, ensure_ascii=False), encoding='utf-8')
+        if args.compare:
+            baseline = json.loads(args.compare.read_bytes())
+            delta = compare(baseline, output)
+            args.output.with_suffix('.delta.json').write_text(json.dumps(delta, indent=2, ensure_ascii=False), encoding='utf-8')
+        print(json.dumps({key: output[key] for key in ('rawObservations', 'productRows', 'eligible', 'mapped', 'completed', 'runs')} |
+                         {'confirmedRelationships': len(confirmed), 'missingPages': len(cache.misses)}))
+    finally:
+        client.session.close()
+        cache.db.close()
+        if supplement:
+            supplement.db.close()
+
+
+def compare(baseline, current):
+    """Keep the original eligible scope and show new/split observations separately."""
+    for field in ('inputSha256', 'snapshotAsOf', 'supplementAsOf'):
+        if baseline[field] != current[field]:
+            raise ValueError(f'Cannot compare different frozen inputs: {field}')
+    from software.scope import coverage_bridge
+
+    def row_key(row):
+        return tuple(row['identity'])
+
+    before = {row_key(row): row for row in baseline['observations']}
+    after = {row_key(row): row for row in current['observations']}
+    old_matches = {}
+    new_matches = {}
+    for output, target in ((baseline, old_matches), (current, new_matches)):
+        for key, cve in output['confirmed']:
+            target.setdefault(key, set()).add(cve)
+    rows = []
+    for key in sorted(before.keys() | after.keys(), key=str):
+        previous, revised = before.get(key), after.get(key)
+        old_ids = old_matches.get(previous['productKey'], set()) if previous else set()
+        new_ids = new_matches.get(revised['productKey'], set()) if revised else set()
+        if previous != revised or old_ids != new_ids:
+            rows.append(dict(observation=list(key), before=previous, after=revised,
+                             confirmedAdded=sorted(new_ids-old_ids), confirmedRemoved=sorted(old_ids-new_ids)))
+
+    def bridge(rows, component_policy):
+        return coverage_bridge([{'softwareResults': [
+            dict(componentScope=component_policy.get(row_key(row), row)['componentScope'],
+                 observationCount=row['observedCount'],
+                 cvePipeline=dict(terminalStatus=row['state'],
+                                  productMappingStatus='SUCCESS' if row.get('mapped') else 'NOT_EVALUATED',
+                                  eligibilityStatus='ELIGIBLE' if row['eligible'] else 'NOT_ELIGIBLE'))
+            for row in rows
+        ]}])
+    denominator = [key for key, row in before.items() if row['eligible']]
+    completed = sum(after.get(key, {}).get('state') == 'COMPLETED' for key in denominator)
+    # Apply the same independently assessable physical roster to both versions.
+    # Rows missed by legacy coalescing enter the denominator as gaps.
+    comparable_before = [
+        {**row, **{field: before[key][field] if key in before else fallback
+                   for field, fallback in (('state', 'NOT_EVALUATED'), ('eligible', False), ('mapped', False))}}
+        for key, row in after.items()
+    ]
+    return dict(inputSha256=current['inputSha256'], frozenEligible=dict(
+        total=len(denominator), before=baseline['completed'], after=completed),
+        beforeBridge=bridge(baseline['observations'], after),
+        comparableBeforeB=bridge(comparable_before, after)['kpiB'],
+        afterBridge=bridge(current['observations'], after),
+        confirmedIdsAdded=sorted({v for _, v in current['confirmed']}-{v for _, v in baseline['confirmed']}),
+        confirmedIdsRemoved=sorted({v for _, v in baseline['confirmed']}-{v for _, v in current['confirmed']}),
+        rows=rows)
+
+
+if __name__ == '__main__':
+    main()

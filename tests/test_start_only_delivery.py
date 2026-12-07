@@ -31,7 +31,8 @@ class StartOnlyDeliveryTests(AssessorPilotCase):
         for module in ("csa_lab.assessor_pilot", "csa_lab.simple_delivery", "csa_lab.pilot_launch"):
             patch=mock.patch(module+".bootstrap_directory", return_value=self.native)
             patch.start(); self.addCleanup(patch.stop)
-        self.create(synthetic=True,development=False,expected_endpoints=3,automatic=True)
+        expected = 1 if self._testMethodName == "test_join_finishes_after_expected_receipt" else 3
+        self.create(synthetic=True,development=False,expected_endpoints=expected,automatic=True)
         self.delivery=self.service._servers[self.state.assessment_id].simple_delivery
 
     def join(self):
@@ -191,6 +192,33 @@ class StartOnlyDeliveryTests(AssessorPilotCase):
         self.assertEqual(self.service.submissions.list_submissions(self.state.assessment_id),[])
         with self.assertRaises(ValueError):
             self.delivery.client_diagnostic(view['handoffId'],'127.0.0.2',{'stage':'COLLECTOR_EXECUTION','code':'CSA-SYNTHETIC-FAIL','correlationId':'a'*32})
+
+    def test_join_finishes_after_expected_receipt(self):
+        _, url = self.join()
+        executable = self.run_file(url, "Collector.exe")
+        env = dict(os.environ)
+        env.pop("PSModulePath", None)
+        run = subprocess.run([str(executable)], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=150, env=env)
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            self.assertIn("STANDARD-USER-REQUIRED", run.stderr)
+            # Hosted Windows CI cannot produce an accepted standard-user
+            # receipt. Exercise the finish gate at the persisted receipt seam.
+            rows = [{"deviceId": "synthetic-device", "submissionId": "SUB-SYNTHETIC"}]
+            accepted = self.service.storage.path(self.state.assessment_id,"submissions","accepted")
+            accepted.mkdir(parents=True, exist_ok=True)
+            (accepted/"SUB-SYNTHETIC.receipt.json").write_text("{}", encoding="utf-8")
+            submissions = mock.patch.object(self.service.submissions, "list_submissions", return_value=rows)
+            submissions.start()
+            self.addCleanup(submissions.stop)
+        else:
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("Submission accepted", run.stdout)
+        page = requests.get(self.url, verify=self.session.tls_certificate_path, timeout=15)
+        self.assertIn("Collection is complete", page.text)
+        self.assertNotIn("Copy Quick Run", page.text)
+        self.assertNotIn("Download Collector (.exe)", page.text)
+        self.assertEqual(self.delivery.readiness()["state"], "FINISHED")
 
     def test_expired_quick_run_stops_at_authorization_before_executing_the_starter(self):
         self.join();view=self.delivery.view('127.0.0.1')

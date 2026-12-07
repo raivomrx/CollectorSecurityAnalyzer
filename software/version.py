@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from software.models import ParsedVersion
+from software.package_identity import DOTNET_TITLE, dotnet_package_identity
 
 _VERSION_PART_RE = re.compile(r"\d+")
 _NUMERIC = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,12}){0,3}")
@@ -37,6 +38,20 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
 
     if not version:
         return VersionEvidence(version, None, "numeric", "DISPLAY_VERSION", "VERSION_UNAVAILABLE")
+    if title := DOTNET_TITLE.fullmatch(product):
+        release = title["release"]
+        if vendor.casefold() not in {"microsoft", "microsoft corporation"}:
+            return VersionEvidence(version, None, "numeric", "DOTNET_DESKTOP_RUNTIME", "VERSION_SOURCE_CONFLICT")
+        if _NUMERIC.fullmatch(version) and (
+            version == release or (version.count(".") == 3 and version.rsplit(".", 1)[0] == release)
+        ):
+            return VersionEvidence(version, release, "semver", "DOTNET_DESKTOP_RELEASE_DISPLAY_VERSION")
+        # A three-field MSI product version may have a different major from
+        # the runtime. No numeric ordering or title-only inference is valid.
+        return VersionEvidence(version, None, "semver", "DOTNET_DESKTOP_PACKAGE_UNVERIFIED",
+                               "VERSION_SOURCE_CONFLICT")
+    if vendor.casefold() in {"node.js foundation", "node.js contributors", "openjs foundation"} and product.casefold() == "node.js":
+        return VersionEvidence(version, version, "node-release", "NODEJS_RELEASE_VERSION")
     if vendor.casefold() == "python software foundation" and re.match(r"python(?:\s|$)", product, re.I):
         title = _PYTHON_TITLE.fullmatch(product)
         named = title[1].lower() if title else None
@@ -65,6 +80,12 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
     return VersionEvidence(version, version, "numeric", "DISPLAY_VERSION")
 
 
+def installed_version_evidence(software) -> VersionEvidence:
+    if package := dotnet_package_identity(software):
+        return VersionEvidence(software.version, package["release"], "dotnet-release", package["method"])
+    return version_evidence(software.vendor, software.product, software.version)
+
+
 def compare_applicability_versions(left: Any, right: Any, scheme: str = "numeric") -> VersionComparison:
     """Return an order only within a supported, explicitly selected scheme."""
 
@@ -90,7 +111,9 @@ def _scheme_key(value: str, scheme: str) -> tuple | None:
         return tuple(map(int, match[1].split("."))), {"a": 0, "b": 1, "rc": 2, None: 3}[match[2]], int(match[3] or 0)
     if scheme == "openssl" and (match := _OPENSSL.fullmatch(value)):
         return tuple(map(int, match[1].split("."))), len(match[2]), match[2]
-    if scheme == "semver" and len(value) <= 128 and (match := _SEMVER.fullmatch(value)):
+    if scheme in {"dotnet-release", "node-release"} and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}", value):
+        value += ".0"
+    if scheme in {"semver", "dotnet-release", "node-release"} and len(value) <= 128 and (match := _SEMVER.fullmatch(value)):
         pre = match[2].split(".") if match[2] else []
         if any(token.isdigit() and len(token) > 1 and token.startswith("0") for token in pre):
             return None

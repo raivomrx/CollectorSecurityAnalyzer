@@ -62,6 +62,7 @@ def checkpoint_scope(raw_data,configuration):
     from csa_console.collector_package import COLLECTOR_VERSION
     from cve.cpe_resolver import DEFAULT_MAPPING_PATH
     mappings=[hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None for p in (
-        DEFAULT_MAPPING_PATH,DEFAULT_MAPPING_PATH.with_name('cpe_discovery_aliases.json'))]
+        DEFAULT_MAPPING_PATH, *(DEFAULT_MAPPING_PATH.with_name(name) for name in (
+            'cpe_discovery_aliases.json', 'product_aliases.json', 'vendor_aliases.json', 'dotnet_package_metadata.json')))]
     return hashlib.sha256(json.dumps([COLLECTOR_VERSION,raw_data,configuration,mappings],sort_keys=True,
         separators=(',',':'),ensure_ascii=False).encode('utf-8')).hexdigest()

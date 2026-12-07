@@ -95,26 +95,45 @@ class NvdClient:
         start_index = 0
         results_per_page = int(params.get("resultsPerPage", 2000))
         collected: list[dict[str, Any]] = []
+        expected_total = None
+        identities: set[str] = set()
         while True:
             self._check_cancelled()
             page_params = dict(params)
             page_params["startIndex"] = start_index
             page_params["resultsPerPage"] = results_per_page
-            page = self._get_json(endpoint, page_params)
-            page_items = page.get(result_key, [] if result_key != "vulnerabilities" else None)
-            if not isinstance(page_items, list):
-                raise NvdRequestError(f"Invalid NVD response schema for {endpoint}")
-            if result_key == "vulnerabilities" and (
-                type(page.get("totalResults")) is not int or page["totalResults"] < 0
-                or any(not isinstance(item, dict) for item in page_items)
-            ):
-                raise NvdRequestError("Invalid NVD CVE response inventory", endpoint_label="CVES")
-            collected.extend(item for item in page_items if isinstance(item, dict))
-            total_results = int(page.get("totalResults", len(collected)))
+            try:
+                page = self._get_json(endpoint, page_params)
+            except NvdRequestError as error:
+                if result_key == "vulnerabilities" and collected:
+                    error.partial_items = collected
+                raise
+            page_items = page.get(result_key)
+            total_results = page.get("totalResults")
+            label = _endpoint_label(endpoint)
+            if (not isinstance(page_items, list) or type(total_results) is not int or total_results < 0
+                    or page.get("startIndex", start_index) != start_index
+                    or expected_total not in (None, total_results)
+                    or len(page_items) != min(results_per_page, max(0, total_results-start_index))
+                    or any(not isinstance(item, dict) for item in page_items)):
+                error = NvdRequestError("Incomplete or inconsistent NVD page inventory", endpoint_label=label)
+                if result_key == "vulnerabilities":
+                    error.partial_items = collected
+                raise error
+            expected_total = total_results
+            for item in page_items:
+                details = item.get("cve" if result_key == "vulnerabilities" else "cpe", item)
+                name = details.get("id" if result_key == "vulnerabilities" else "cpeName") if isinstance(details, dict) else None
+                if isinstance(name, str):
+                    if name in identities:
+                        error = NvdRequestError("Duplicate record in NVD page inventory", endpoint_label=label)
+                        if result_key == "vulnerabilities":
+                            error.partial_items = collected
+                        raise error
+                    identities.add(name)
+            collected.extend(page_items)
             start_index += results_per_page
             if start_index >= total_results:
-                if result_key == "vulnerabilities" and len(collected) != total_results:
-                    raise NvdRequestError("Incomplete NVD CVE response inventory", endpoint_label="CVES")
                 return collected
 
     def _get_json(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:

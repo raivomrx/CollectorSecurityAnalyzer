@@ -1,4 +1,51 @@
 {
+  "microsoft|microsoft .net runtime": {
+    "part": "a",
+    "vendor": "microsoft",
+    "product": ".net",
+    "confidence": 95,
+    "validated": true,
+    "validated_at": "2026-12-07",
+    "validation_source": "https://nvd.nist.gov/products/cpe/detail/db357e39-f820-41ef-8ecb-ba940971c8e0",
+    "requiredPackageRole": "CORE_RUNTIME",
+    "requiredOS": "windows"
+  },
+  "node.js foundation|node.js": {
+    "part": "a",
+    "vendor": "nodejs",
+    "product": "node.js",
+    "confidence": 95,
+    "validated": true,
+    "validated_at": "2026-12-07",
+    "validation_source": "https://nvd.nist.gov/products/cpe/detail/1826731",
+    "observedPublisher": "Node.js Foundation",
+    "observedName": "Node.js"
+  },
+  "signal messenger, llc|signal": {
+    "part": "a",
+    "vendor": "signal",
+    "product": "signal-desktop",
+    "confidence": 95,
+    "validated": true,
+    "validated_at": "2026-12-07",
+    "validation_source": "https://nvd.nist.gov/products/cpe/detail/466532",
+    "observedPublisher": "Signal Messenger, LLC",
+    "observedName": "Signal",
+    "requiredOS": "windows"
+  },
+  "dell|dell power manager service": {
+    "part": "a",
+    "vendor": "dell",
+    "product": "power_manager",
+    "confidence": 95,
+    "validated": true,
+    "validated_at": "2026-12-07",
+    "validation_source": "https://nvd.nist.gov/vuln/detail/CVE-2023-32450",
+    "scope_source": "https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=YX9MN",
+    "observedPublisher": "Dell Inc.",
+    "observedName": "Dell Power Manager Service",
+    "requiredOS": "windows"
+  },
   "google|google chrome": {
     "part": "a",
     "vendor": "google",

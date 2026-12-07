@@ -61,6 +61,8 @@ class SoftwareProduct:
     discovery_eligible: bool = False
     identity_source: str = "UNKNOWN"
     normalization_trace: dict[str, Any] = field(default_factory=dict)
+    observation_count: int = 1
+    component_scope: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -76,6 +78,7 @@ class SoftwareInventory:
     collection_status: str = "SUCCESS"
     collection_errors: list[str] = field(default_factory=list)
     raw_record_count: int = 0
+    observations: list[SoftwareProduct] = field(default_factory=list)
 
 
 class LifecycleStatus(str, Enum):

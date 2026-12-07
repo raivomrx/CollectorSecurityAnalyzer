@@ -428,6 +428,14 @@ def _resolve_applicability_trust(
             "applicability evidence",
             [SourceType.NVD.value, SourceType.CNA.value],
         )
+    if assessment.reason_code == "CNA_STRUCTURED_VERSION":
+        return (
+            ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED
+            if assessment.applicability == ApplicabilityStatus.AFFECTED
+            else ApplicabilityResolutionStatus.NOT_AFFECTED,
+            assessment.reason,
+            [SourceType.NVD.value, SourceType.CNA.value],
+        )
 
     nvd_status = assessment.applicability
     if nvd_status == ApplicabilityStatus.AFFECTED:

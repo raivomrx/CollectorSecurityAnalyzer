@@ -671,11 +671,12 @@ class CveEngineTests(unittest.TestCase):
         evaluation = summary.product_evaluations[0]
         self.assertEqual(evaluation.product_mapping_status, "SUCCESS")
         self.assertEqual(evaluation.provider_query_status, "SUCCESS")
-        self.assertEqual(evaluation.version_evaluation_status, "SUCCESS")
+        self.assertEqual(evaluation.version_evaluation_status, "PARTIAL")
         self.assertEqual(
             evaluation.cve_result_status,
-            "NO_KNOWN_VULNERABILITIES",
+            "NOT_EVALUATED",
         )
+        self.assertEqual(evaluation.terminal_reason_code, "NO_CVE_ROWS")
         self.assertIn(
             "QUERYING_PROVIDER",
             {item["phase"] for item in progress},

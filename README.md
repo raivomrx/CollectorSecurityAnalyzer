@@ -48,6 +48,8 @@ lists subsequent builds with their source commits and test results.
 The [reliability correction and acceptance guide](docs/sprint-5.6.8.5-reliability.md)
 documents renewable download limits, readable verified Quick Run, staged
 diagnostics, CVE product deadlines, cancellation and recovery checkpoints.
+The [5.7.0 coverage candidate notes](docs/sprint-5.7.0-coverage.md) describe
+package identity, source-backed CVE applicability and the frozen LAB comparison.
 The [P0 live correction](docs/sprint-5.6.8.3-p0-live-fix.md) makes **Start Collector**
 prepare the customer Join page: one direct `.exe` download or one-paste Quick Run
 in PowerShell/CMD. No client code, manual unpacking or extra configuration.
