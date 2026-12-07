@@ -2,12 +2,12 @@
 
 ## Download CSA Lab for Windows
 
-### Latest verified pilot installer: CSA Lab 5.7.0
+### Latest verified pilot installer: CSA Lab 5.7.0.1
 
-**[Download CSA Lab 5.7.0 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47783581968/artifacts/16044395207)**
+**[Download CSA Lab 5.7.0.1 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47798704968/artifacts/16049997681)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47783581968),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47798704968),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open CSA Lab and create a **new assessment** to obtain the updated Collector.
@@ -16,12 +16,12 @@ The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. This packaging is fo
 the Lab installer; the customer Join page still provides one directly executable
 Collector `.exe` or one-paste PowerShell/CMD Quick Run.
 
-Verified installer **5.7.0**, built **2026-12-07 10:48:32 Europe/Tallinn**
-from [source commit 8cc38ee](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/8cc38ee81919e2ef91c296bffa239f949160a282).
+Verified installer **5.7.0.1**, built **2026-12-07 12:19:03 Europe/Tallinn**
+from [source commit 494e8a9](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/494e8a9a66213521ab2f086c7bbfebfb4dc387cc).
 SHA-256 of `CSA-Lab-Setup.exe`:
 
 ```text
-d59e8685f969164bf8570573827fb706636c3993088ef6bac8fc5d4ac7286314
+eeb2c84bbafe119127a72a988ac33a32272cb2dfa7b4eb4c8dbe7893e9f10e2a
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -41,6 +41,11 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [5.7.0.1 software identity notes](docs/sprint-5.7.0.1-software-identity.md)
+document the installation-level fix, replay results and coverage backlog.
+The [previous 5.7.0 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/47783581968/artifacts/16044395207)
+is available while the Actions artifact is retained.
 
 The [5.7.0 coverage candidate notes](docs/sprint-5.7.0-coverage.md) describe
 package identity, source-backed CVE applicability and the frozen LAB comparison.
