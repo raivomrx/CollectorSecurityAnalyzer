@@ -13,6 +13,9 @@ from cve.models import (CveAssessment,CveRecord,CpeCandidate,CveScanSummary,CveP
 from software.models import SoftwareProduct
 
 
+CHECKPOINT_SCHEMA = 2
+
+
 def encode(value):
     if isinstance(value,Enum): return value.value
     if isinstance(value,datetime): return value.isoformat()
@@ -46,7 +49,7 @@ class ProductCheckpoint:
     def load(self):
         try:
             value=json.loads(self.path.read_bytes())
-            if value['schema']!=1 or value['scope']!=self.scope or time.time()<value['savedAt']:
+            if value['schema']!=CHECKPOINT_SCHEMA or value['scope']!=self.scope or time.time()<value['savedAt']:
                 return None
             summary=restore_summary(value['summary'])
             summary.telemetry.update(checkpointSavedAt=value['savedAt'],checkpointStale=time.time()-value['savedAt']>=self.ttl_seconds)
@@ -55,7 +58,7 @@ class ProductCheckpoint:
 
     def save(self,summary):
         serialized=json.loads(json.dumps(asdict(summary),default=encode,ensure_ascii=False))
-        write_canonical_json(self.path,{'schema':1,'scope':self.scope,'savedAt':time.time(),'summary':serialized})
+        write_canonical_json(self.path,{'schema':CHECKPOINT_SCHEMA,'scope':self.scope,'savedAt':time.time(),'summary':serialized})
 
 
 def checkpoint_scope(raw_data,configuration):

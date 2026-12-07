@@ -21,6 +21,9 @@ from cve.service import CveService, _product_key
 from software.inventory import build_inventory
 
 
+REPLAY_SCHEMA = 2
+
+
 class FrozenNvd:
     def __init__(self, path, as_of, supplement=None):
         self.db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
@@ -65,6 +68,51 @@ class OfflineClient(NvdClient):
         return data
 
 
+def observation_key(software):
+    """Match evidence across source revisions without using normalized identity."""
+    identity = [
+        software.vendor.casefold(), software.product.casefold(), software.version,
+        software.normalization_trace.get("rawArchitecture", software.architecture),
+        software.scope, software.source, software.uninstall_key, software.install_location,
+        software.install_date.isoformat() if software.install_date else None,
+    ]
+    return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def describe_observations(products, evaluations):
+    """Attach the historical evaluation only to its originating installation."""
+    observations = []
+    attributed = set()
+    for software in products:
+        key = _product_key(software)
+        row = evaluations[key]
+        initial = key not in attributed
+        observations.append(dict(
+            observationKey=observation_key(software),
+            identity=[software.vendor, software.product, software.version,
+                      software.normalization_trace.get("rawArchitecture", software.architecture), software.scope],
+            canonicalFamily=[software.normalized_vendor.casefold(), software.normalized_product.casefold()],
+            productKey=key if initial else None,
+            legacyCoalescedInto=None if initial else key,
+            observedCount=getattr(software, "observation_count", 1),
+            architecture=software.architecture,
+            state=row.terminal_status if initial else "NOT_EVALUATED",
+            reason=row.terminal_reason_code if initial else "LEGACY_IDENTITY_COLLISION",
+            eligible=initial and row.eligibility_status == "ELIGIBLE",
+            mapped=initial and row.product_mapping_status == "SUCCESS",
+            componentScope=getattr(software, "component_scope", {}),
+            source=(row.discovery_trace.get("mappingEvidence") or row.mapping_source) if initial else None,
+            rationale=(row.failure_reason or row.provider_reason or row.terminal_reason_code)
+                if initial else "Historical scan did not independently evaluate this installation.",
+            evaluationScope=dict(cpe=row.cpe, queryMode=row.discovery_trace.get("providerQueryMode"),
+                                 providerStatus=row.provider_query_status, rowsReceived=row.records_received)
+                if initial else {},
+            versionEvidence=software.normalization_trace.get("version", {}),
+        ))
+        attributed.add(key)
+    return observations
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('evidence', 'cache', 'output'):
@@ -94,30 +142,16 @@ def main():
         confirmed = sorted({(_product_key(row.software), row.cve.cve_id)
                             for row in summary.assessments if row.applicability.value == 'AFFECTED'})
         evaluations = {item.product_key: item for item in summary.product_evaluations}
-        observations = []
-        for software in inventory.products:
-            row = evaluations[_product_key(software)]
-            observations.append(dict(
-                identity=[software.vendor, software.product, software.version,
-                          software.normalization_trace.get("rawArchitecture", software.architecture), software.scope],
-                productKey=row.product_key, observedCount=getattr(software, "observation_count", 1),
-                architecture=software.architecture, state=row.terminal_status, reason=row.terminal_reason_code,
-                eligible=row.eligibility_status == "ELIGIBLE",
-                mapped=row.product_mapping_status == "SUCCESS",
-                componentScope=getattr(software, "component_scope", {}),
-                source=row.discovery_trace.get("mappingEvidence") or row.mapping_source,
-                rationale=row.failure_reason or row.provider_reason or row.terminal_reason_code,
-                evaluationScope=dict(cpe=row.cpe, queryMode=row.discovery_trace.get("providerQueryMode"),
-                                     providerStatus=row.provider_query_status, rowsReceived=row.records_received),
-                versionEvidence=software.normalization_trace.get("version", {}),
-            ))
+        observations = describe_observations(inventory.products, evaluations)
         output = dict(inputSha256=hashlib.sha256(raw_bytes).hexdigest(),
-            replaySchemaVersion=1,
+            replaySchemaVersion=REPLAY_SCHEMA,
             engineVersion=COLLECTOR_VERSION,
             snapshotAsOf=args.as_of.isoformat(), rawObservations=len(raw['software']['items']),
             supplementAsOf=args.supplement_as_of.isoformat() if supplement else None,
             productRows=inventory.product_count, eligible=summary.eligible_products,
             mapped=summary.products_with_cpe, completed=summary.evaluated_products,
+            confirmedUniqueCves=len({cve for _, cve in confirmed}),
+            confirmedRelationships=len(confirmed),
             confirmed=confirmed, sources=sorted(cache.sources), missingPages=sorted(cache.misses),
             supplementalSources=sorted(supplement.sources) if supplement else [],
             observations=observations,
@@ -128,8 +162,9 @@ def main():
             baseline = json.loads(args.compare.read_bytes())
             delta = compare(baseline, output)
             args.output.with_suffix('.delta.json').write_text(json.dumps(delta, indent=2, ensure_ascii=False), encoding='utf-8')
-        print(json.dumps({key: output[key] for key in ('rawObservations', 'productRows', 'eligible', 'mapped', 'completed', 'runs')} |
-                         {'confirmedRelationships': len(confirmed), 'missingPages': len(cache.misses)}))
+        print(json.dumps({key: output[key] for key in ('rawObservations', 'productRows', 'eligible', 'mapped', 'completed',
+                         'confirmedRelationships', 'confirmedUniqueCves', 'runs')} |
+                         {'missingPages': len(cache.misses)}))
     finally:
         client.session.close()
         cache.db.close()
@@ -139,33 +174,47 @@ def main():
 
 def compare(baseline, current):
     """Keep the original eligible scope and show new/split observations separately."""
+    if any(run.get('replaySchemaVersion') != REPLAY_SCHEMA for run in (baseline, current)):
+        raise ValueError('Replay both source revisions with the current replay script')
     for field in ('inputSha256', 'snapshotAsOf', 'supplementAsOf'):
         if baseline[field] != current[field]:
             raise ValueError(f'Cannot compare different frozen inputs: {field}')
     from software.scope import coverage_bridge
 
-    def row_key(row):
-        return tuple(row['identity'])
+    def index(output):
+        rows = output['observations']
+        indexed = {row['observationKey']: row for row in rows}
+        if len(indexed) != len(rows):
+            raise ValueError('Replay source returned ambiguous observation identities')
+        return indexed
 
-    before = {row_key(row): row for row in baseline['observations']}
-    after = {row_key(row): row for row in current['observations']}
+    def result_fields(row):
+        return {name: value for name, value in row.items() if name != 'productKey'} if row else None
+
+    before = index(baseline)
+    after = index(current)
     old_matches = {}
     new_matches = {}
     for output, target in ((baseline, old_matches), (current, new_matches)):
         for key, cve in output['confirmed']:
             target.setdefault(key, set()).add(cve)
     rows = []
-    for key in sorted(before.keys() | after.keys(), key=str):
+    relationships_added = relationships_removed = legacy_projected = 0
+    for key in sorted(before.keys() | after.keys()):
         previous, revised = before.get(key), after.get(key)
         old_ids = old_matches.get(previous['productKey'], set()) if previous else set()
         new_ids = new_matches.get(revised['productKey'], set()) if revised else set()
-        if previous != revised or old_ids != new_ids:
-            rows.append(dict(observation=list(key), before=previous, after=revised,
+        relationships_added += len(new_ids - old_ids)
+        relationships_removed += len(old_ids - new_ids)
+        if previous:
+            legacy_projected += len(old_matches.get(previous.get('legacyCoalescedInto'), ()))
+        if result_fields(previous) != result_fields(revised) or old_ids != new_ids:
+            rows.append(dict(observationKey=key, before=previous, after=revised,
                              confirmedAdded=sorted(new_ids-old_ids), confirmedRemoved=sorted(old_ids-new_ids)))
 
     def bridge(rows, component_policy):
         return coverage_bridge([{'softwareResults': [
-            dict(componentScope=component_policy.get(row_key(row), row)['componentScope'],
+            dict(componentScope=component_policy.get(row['observationKey'], row)['componentScope'],
                  observationCount=row['observedCount'],
                  cvePipeline=dict(terminalStatus=row['state'],
                                   productMappingStatus='SUCCESS' if row.get('mapped') else 'NOT_EVALUATED',
@@ -182,10 +231,13 @@ def compare(baseline, current):
         for key, row in after.items()
     ]
     return dict(inputSha256=current['inputSha256'], frozenEligible=dict(
-        total=len(denominator), before=baseline['completed'], after=completed),
-        beforeBridge=bridge(baseline['observations'], after),
+        total=len(denominator), before=sum(before[key]['state'] == 'COMPLETED' for key in denominator), after=completed),
+        beforeBridge=bridge(baseline['observations'], before),
         comparableBeforeB=bridge(comparable_before, after)['kpiB'],
         afterBridge=bridge(current['observations'], after),
+        confirmedRelationshipsAdded=relationships_added,
+        confirmedRelationshipsRemoved=relationships_removed,
+        legacyProjectedRelationshipCount=legacy_projected,
         confirmedIdsAdded=sorted({v for _, v in current['confirmed']}-{v for _, v in baseline['confirmed']}),
         confirmedIdsRemoved=sorted({v for _, v in baseline['confirmed']}-{v for _, v in current['confirmed']}),
         rows=rows)

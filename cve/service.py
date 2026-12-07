@@ -26,6 +26,7 @@ from cve.models import (
     CveScanSummary,
 )
 from cve.parser import parse_cve_items
+from software.identity import installation_key as _product_key
 from software.models import SoftwareInventory, SoftwareProduct
 from software.version import compare_applicability_versions, installed_version_evidence
 
@@ -66,7 +67,7 @@ class CveService:
         unique_products = _deduplicate(inventory.products)
         eligible_total = sum(1 for item in unique_products if _is_eligible(item))
         LOGGER.info("CVE scan started: %s unique software products", len(unique_products))
-        assessments: list[CveAssessment] = []
+        assessment_rows: dict[str, dict[tuple[str, ApplicabilityStatus], CveAssessment]] = {}
         errors: list[CveScanError] = []
         products_with_cpe = 0
         products_without_cpe = 0
@@ -87,17 +88,24 @@ class CveService:
                     # yet revisited when a resumed scan is cancelled again.
                     row.discovery_trace["checkpointCompletedAt"] = completed_at
                     saved[row.product_key] = row
-        if previous: assessments.extend(previous.assessments)
+        if previous:
+            for row in previous.assessments:
+                assessment_rows.setdefault(_product_key(row.software), {})[
+                    row.cve.cve_id, row.applicability
+                ] = row
+
+        def all_assessments() -> list[CveAssessment]:
+            return [row for rows in assessment_rows.values() for row in rows.values()]
+
         def snapshot(cancelled=False):
             evaluations = {**saved, **{row.product_key: row for row in product_evaluations}}
             rows = list(evaluations.values())
-            unique={(_product_key(row.software),row.cve.cve_id,row.applicability.value):row for row in assessments}
             result=_summary(scanned_products=inventory.product_count,unique_products=len(unique_products),
                 eligible_products=eligible_total,
                 evaluated_products=sum(row.terminal_status == "COMPLETED" for row in rows),
                 products_with_cpe=sum(row.product_mapping_status == "SUCCESS" for row in rows),
                 products_without_cpe=sum(row.product_mapping_status != "SUCCESS" for row in rows),
-                ambiguous_cpe_matches=ambiguous,assessments=list(unique.values()),errors=errors,
+                ambiguous_cpe_matches=ambiguous,assessments=all_assessments(),errors=errors,
                 product_evaluations=rows)
             result.scan_complete=False;result.coverage_complete=False
             result.telemetry.update({**getattr(self.client, "metrics", {}), **getattr(self.resolver, "metrics", {})},
@@ -173,7 +181,6 @@ class CveService:
                 current_version=software.version,
             )
             try:
-                old_assessments={id(row) for row in assessments if _product_key(row.software)==product_key}
                 if isinstance(self.client,NvdClient):
                     self.client.product_deadline=time.monotonic()+self.client.product_deadline_seconds
                     self.client._check_cancelled()
@@ -310,8 +317,10 @@ class CveService:
                     if isinstance(self.client, NvdClient):
                         self.client._check_cancelled()
                     assessment = _assess(software, cpe, record, raw_data)
-                    assessments.append(assessment)
                     product_assessments.append(assessment)
+                    assessment_rows.setdefault(product_key, {})[
+                        assessment.cve.cve_id, assessment.applicability
+                    ] = assessment
                 _complete_evaluation(evaluation, product_assessments,
                                      malformed_rows=len(records) != len(cve_items))
                 if partial_provider_error:
@@ -329,7 +338,9 @@ class CveService:
                 if evaluation.terminal_status == "COMPLETED":
                     evaluated_products += 1
                     evaluation.discovery_trace["checkpointCompletedAt"]=time.time()
-                    assessments[:]=[row for row in assessments if id(row) not in old_assessments]
+                    assessment_rows[product_key] = {
+                        (row.cve.cve_id, row.applicability): row for row in product_assessments
+                    }
             except CveScanCancelled as error:
                 _mark_terminal_failure(evaluation,stage="PROVIDER_QUERY",reason="Analysis cancelled; retry incomplete product",
                     reason_code=CveTerminalReason.ANALYSIS_CANCELLED,terminal_status="PARTIAL",retryable=True)
@@ -381,7 +392,6 @@ class CveService:
                     product_status=evaluation.cve_result_status,
                 )
 
-        unique={(_product_key(row.software),row.cve.cve_id,row.applicability.value):row for row in assessments}
         summary = _summary(
             scanned_products=inventory.product_count,
             unique_products=len(unique_products),
@@ -390,7 +400,7 @@ class CveService:
             products_with_cpe=products_with_cpe,
             products_without_cpe=products_without_cpe,
             ambiguous_cpe_matches=ambiguous,
-            assessments=list(unique.values()),
+            assessments=all_assessments(),
             errors=errors,
             product_evaluations=product_evaluations,
         )
@@ -701,22 +711,12 @@ def _notify(
 
 
 def _deduplicate(products: list[SoftwareProduct]) -> list[SoftwareProduct]:
-    """Deduplicate software inventory by normalized identity."""
+    """Coalesce corroborating observations without merging installations."""
 
-    seen: set[tuple[str, str, str, str | None]] = set()
-    unique: list[SoftwareProduct] = []
+    unique: dict[str, SoftwareProduct] = {}
     for product in products:
-        key = (
-            product.normalized_vendor,
-            product.normalized_product,
-            product.normalized_version,
-            product.architecture,
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(product)
-    return unique
+        unique.setdefault(_product_key(product), product)
+    return list(unique.values())
 
 
 def _is_eligible(software: SoftwareProduct) -> bool:
@@ -729,17 +729,4 @@ def _is_eligible(software: SoftwareProduct) -> bool:
             software.confidence >= MINIMUM_SOFTWARE_CONFIDENCE
             or software.discovery_eligible
         )
-    )
-
-
-def _product_key(software: SoftwareProduct) -> str:
-    """Return a stable product key for logging and errors."""
-
-    return "|".join(
-        [
-            software.normalized_vendor,
-            software.normalized_product,
-            software.normalized_version,
-            software.architecture or "",
-        ]
     )

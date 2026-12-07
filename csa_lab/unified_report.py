@@ -28,6 +28,7 @@ from evidence.bitlocker import resolve_bitlocker
 from evidence.credential_posture import credential_posture
 from evidence.identity_posture import identity_posture
 from evidence.administrative_privileges import administrative_privilege_posture
+from software.identity import canonical_family
 from software.intelligence_worklist import intelligence_worklist
 from software.scope import coverage_bridge
 
@@ -302,7 +303,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0",
+            "reportVersion": "CSA-5.7.0.1",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -2366,7 +2367,7 @@ def _software_cve_status(row: dict[str, Any]) -> str:
 def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
     """Build a compact software-by-endpoint matrix for offline comparison."""
 
-    grouped: dict[str, dict[str, Any]] = {}
+    grouped: dict[tuple[str, str], dict[str, Any]] = {}
     endpoint_names = [item["displayName"] for item in endpoints]
     for endpoint in endpoints:
         for software in endpoint.get("softwareResults", []):
@@ -2376,7 +2377,7 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
                 or "Unknown"
             )
             row = grouped.setdefault(
-                name,
+                canonical_family(str(software.get("normalizedVendor") or software.get("publisher") or ""), name),
                 {
                     "software": name,
                     "versions": {},
@@ -2392,9 +2393,9 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
                     or name.casefold() in {"anydesk", "teamviewer", "screenconnect"},
                 },
             )
-            row["versions"][endpoint["displayName"]] = str(
+            row["versions"].setdefault(endpoint["displayName"], set()).add(str(
                 software.get("displayVersion") or "Installed"
-            )
+            ))
             row["installedOn"].add(endpoint["displayName"])
             row["endpointLinks"][endpoint["displayName"]] = endpoint.get(
                 "anchorId", f"endpoint-{_slug(endpoint['displayName'])}"
@@ -2451,8 +2452,8 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
     rows = [
         {
             "software": row["software"],
-            "versions": [row["versions"].get(name, "-") for name in endpoint_names],
-            "versionDisplay": ", ".join(sorted(set(row["versions"].values()))),
+            "versions": [", ".join(sorted(row["versions"].get(name, {"-"}))) for name in endpoint_names],
+            "versionDisplay": ", ".join(sorted(set().union(*row["versions"].values()))),
             "installedCount": len(row["installedOn"]),
             "endpointLinks": [
                 {"name": name, "anchor": row["endpointLinks"][name]}
@@ -2474,7 +2475,7 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
             "vulnerable": "CVE" in row["risk"] or "Possible CVE" in row["risk"],
             "endOfSupport": "End of support" in row["risk"],
             "remoteAccess": row["remoteAccess"],
-            "different": len(set(row["versions"].values())) > 1
+            "different": len({frozenset(versions) for versions in row["versions"].values()}) > 1
             or len(row["versions"]) != len(endpoint_names),
         }
         for row in grouped.values()
@@ -2491,7 +2492,7 @@ def _software_intelligence_coverage(
 ) -> dict[str, Any]:
     """Summarize auditable software-intelligence coverage for one endpoint."""
 
-    installation_records = len(software_results)
+    installation_records = sum(int(item.get("observationCount", 1) or 1) for item in software_results)
     products = _deduplicated_software_instances(software_results)
     discovered = len(products)
     normalized = sum(
@@ -2511,7 +2512,7 @@ def _software_intelligence_coverage(
     evaluated = sum(
         1
         for item in products
-        if item.get("cvePipeline", {}).get("terminalStatus") == "COMPLETED"
+        if _software_is_cve_eligible(item) and item.get("cvePipeline", {}).get("terminalStatus") == "COMPLETED"
     )
     terminal_counts = Counter(
         str(item.get("cvePipeline", {}).get("terminalStatus", "NOT_EVALUATED"))
@@ -2622,13 +2623,12 @@ def _aggregate_software_intelligence(
             "allSoftwareNotCompleted",
         )
     }
-    fleet_products = _deduplicated_software_instances(
-        [
-            software
-            for endpoint in endpoints
-            for software in endpoint.get("softwareResults", [])
-        ]
-    )
+    fleet_installations = [
+        software
+        for endpoint in endpoints
+        for software in endpoint.get("softwareResults", [])
+    ]
+    fleet_products = _deduplicated_software_instances(fleet_installations, product_versions=True)
     aggregate.update(
         {
             "countingUnit": "endpoint_product_version_instances",
@@ -2648,16 +2648,16 @@ def _aggregate_software_intelligence(
                 if item.get("cvePipeline", {}).get("terminalStatus")
                 == "COMPLETED"
             ),
-            "confirmedVulnerableProducts": sum(
-                1
-                for item in fleet_products
+            "confirmedVulnerableProducts": len({
+                _software_identity_key(item)
+                for item in fleet_installations
                 if int(item.get("confirmedCves", 0) or 0) > 0
                 or item.get("cveEvaluationStatus") == "CONFIRMED"
-            ),
+            }),
             "confirmedCves": len(
                 {
                     str(cve.get("cveId"))
-                    for item in fleet_products
+                    for item in fleet_installations
                     for cve in item.get("cveDetails", [])
                     if str(cve.get("matchStatus"))
                     in {"AFFECTED", "CONFIRMED"}
@@ -2686,12 +2686,14 @@ def _aggregate_software_intelligence(
 
 def _deduplicated_software_instances(
     software_results: list[dict[str, Any]],
+    *,
+    product_versions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Collapse registry-scope duplicates to product/version identities."""
+    """Select one row per installation or per fleet product/version."""
 
-    selected: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    selected: dict[str | tuple[str, str, str, str], dict[str, Any]] = {}
     for index, item in enumerate(software_results):
-        key = _software_identity_key(item)
+        key = (None if product_versions else item.get("installationKey")) or _software_identity_key(item)
         if not any(key):
             key = ("", f"unidentified-record-{index}", "", "")
         current = selected.get(key)

@@ -4,6 +4,8 @@ from collections import Counter
 import re
 from typing import Any
 
+from software.identity import canonical_family
+
 
 _PRIORITY_WORDS = re.compile(
     r"\b(?:browser|chrome|firefox|edge|webview2?|onedrive|teams|office|malware|defender|security|"
@@ -24,26 +26,40 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             vendor = str(software.get("normalizedVendor") or software.get("publisher") or "Unknown")
             product = str(software.get("normalizedProduct") or software.get("displayName") or "Unknown")
             version = str(software.get("normalizedVersion") or software.get("displayVersion") or "Unknown")
-            identity = (vendor.casefold(), product.casefold(), version, software.get("architecture"))
+            family = canonical_family(vendor, product)
+            identity = (*family, version, software.get("architecture"))
             if "observationCount" not in software:
                 # Legacy reports did not carry distinct installation observation counts.
                 if identity in legacy_seen:
                     continue
                 legacy_seen.add(identity)
-            row = grouped.setdefault(identity[:2], {
+            row = grouped.setdefault(family, {
                 "canonicalVendor": vendor, "canonicalProduct": product,
                 "displayVariants": set(), "versions": set(), "endpointInstanceCount": 0,
                 "eligibleInstanceCount": 0, "endpoints": set(), "terminalReasons": Counter(),
                 "candidateAuthoritativeSources": set(), "candidateCpeFamilies": set(),
                 "confidenceBlockers": set(), "retryable": False,
                 "componentClassifications": Counter(),
+                "instanceGaps": [],
             })
             row["displayVariants"].add(str(software.get("displayName") or product))
             row["versions"].add(version)
             row["endpointInstanceCount"] += 1
             row["eligibleInstanceCount"] += int(pipe.get("eligibilityStatus") == "ELIGIBLE")
             row["endpoints"].add(index)
-            row["terminalReasons"][str(pipe.get("terminalReasonCode") or "NO_AUTHORITATIVE_MAPPING")] += 1
+            reason = str(pipe.get("terminalReasonCode") or "NO_AUTHORITATIVE_MAPPING")
+            row["terminalReasons"][reason] += 1
+            if instance_key := software.get("installationKey"):
+                row["instanceGaps"].append({
+                    "endpointOrdinal": index + 1,
+                    "installationKey": instance_key,
+                    "version": version,
+                    "architecture": software.get("architecture", "UNKNOWN"),
+                    "scope": software.get("scope", "UNKNOWN"),
+                    "eligibilityStatus": pipe.get("eligibilityStatus", "NOT_EVALUATED"),
+                    "terminalStatus": pipe.get("terminalStatus", "NOT_EVALUATED"),
+                    "terminalReasonCode": reason,
+                })
             scope = software.get("componentScope", {})
             row["componentClassifications"][scope.get("classification", "INDEPENDENT_PRODUCT")] += 1
             if scope.get("evidenceSource"):
@@ -69,6 +85,7 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
         row["terminalReasons"] = reasons
         row["componentClassifications"] = dict(sorted(row["componentClassifications"].items()))
         row["endpointCount"] = len(row.pop("endpoints"))
+        row["instanceGaps"].sort(key=lambda gap: (gap["endpointOrdinal"], gap["installationKey"]))
         for key in ("displayVariants", "versions", "candidateAuthoritativeSources", "candidateCpeFamilies", "confidenceBlockers"):
             row[key] = sorted(row[key])
         row["securityRelevance"] = bool(_PRIORITY_WORDS.search(row["canonicalProduct"]))

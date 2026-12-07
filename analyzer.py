@@ -54,6 +54,7 @@ from risk import AuditFinding, Finding
 from rules.loader import load_registry
 from rules.registry import RuleRegistry
 from scoring import calculate_score
+from software.identity import installation_key as _cve_product_key
 from software.inventory import build_inventory
 from software.lifecycle import LifecycleRepository
 from software.models import LifecycleStatus, SoftwareInventory, SoftwareProduct
@@ -268,7 +269,7 @@ def _cve_analysis_metadata(
     """Build a JSON-safe CVE lifecycle and metric summary."""
 
     summary = context.cve_summary
-    installed_count = context.software_inventory.product_count
+    installed_count = context.software_inventory.raw_record_count or context.software_inventory.product_count
     normalized_count = len(
         {
             (
@@ -426,8 +427,8 @@ def _cve_analysis_metadata(
         "providerStatus": nvd_status,
         "timestamp": utc_text(),
         "telemetry": dict(summary.telemetry),
-        "installedSoftwareRecords": summary.scanned_products,
-        "normalizedProducts": summary.unique_products,
+        "installedSoftwareRecords": installed_count,
+        "normalizedProducts": normalized_count,
         "cveEligibleProducts": summary.eligible_products,
         "successfullyEvaluatedProducts": summary.evaluated_products,
         "notEvaluatedProducts": max(
@@ -496,12 +497,13 @@ def _software_results(
     evaluation_by_key = {
         item.product_key: item for item in (product_evaluations or [])
     }
+    assessments_by_key: dict[str, list[Any]] = {}
+    for item in assessments:
+        assessments_by_key.setdefault(_cve_product_key(item.software), []).append(item)
     for product, lifecycle in zip(inventory.products, lifecycle_results):
-        pipeline = evaluation_by_key.get(_cve_product_key(product))
-        related = [
-            item for item in assessments
-            if _cve_product_key(item.software) == _cve_product_key(product)
-        ]
+        instance_key = _cve_product_key(product)
+        pipeline = evaluation_by_key.get(instance_key)
+        related = assessments_by_key.get(instance_key, [])
         confirmed = [item for item in related if item.applicability.value == "AFFECTED"]
         possible = [item for item in related if item.applicability.value == "POSSIBLY_AFFECTED"]
         not_evaluated = [item for item in related if item.applicability.value == "NOT_EVALUATED"]
@@ -521,7 +523,7 @@ def _software_results(
         details = []
         for item in sorted(relevant, key=lambda value: value.cve.cve_id):
             resolution = (source_resolutions or {}).get(
-                (_cve_product_key(item.software), item.cve.cve_id),
+                (instance_key, item.cve.cve_id),
                 _default_source_resolution(item),
             )
             details.append(
@@ -536,7 +538,7 @@ def _software_results(
                         item.matched_criteria
                     ),
                     "cisaKev": item.cve.cve_id in kev_ids,
-                    "priority": (priorities or {}).get((_cve_product_key(item.software), item.cve.cve_id)),
+                    "priority": (priorities or {}).get((instance_key, item.cve.cve_id)),
                     "fixedVersions": [],
                     "vendorAdvisoryUrls": list(
                         item.cve.vendor_advisory_urls
@@ -588,7 +590,8 @@ def _software_results(
             security_status = "None identified"
         rows.append(
             {
-                "productKey": "|".join(_software_key(product)),
+                "productKey": instance_key,
+                "installationKey": instance_key,
                 "displayName": product.product,
                 "displayVersion": product.version,
                 "publisher": product.vendor,
@@ -616,7 +619,7 @@ def _software_results(
                     _product_evaluation_dict(pipeline)
                     if pipeline is not None
                     else {
-                        "productKey": _cve_product_key(product),
+                        "productKey": instance_key,
                         "normalizationStatus": product.normalization_status,
                         "normalizationConfidence": product.confidence,
                         "eligibilityStatus": "NOT_EVALUATED",
@@ -801,29 +804,6 @@ def _operating_system_lifecycle(
         "confidence": result.confidence,
         "rationale": result.rationale,
     }
-
-
-def _software_key(product: SoftwareProduct) -> tuple[str, str, str, str, str]:
-    return (
-        product.normalized_vendor,
-        product.normalized_product,
-        product.normalized_version,
-        product.architecture or "",
-        product.scope,
-    )
-
-
-def _cve_product_key(product: SoftwareProduct) -> str:
-    """Return the product identity used by the CVE scan audit trail."""
-
-    return "|".join(
-        [
-            product.normalized_vendor,
-            product.normalized_product,
-            product.normalized_version,
-            product.architecture or "",
-        ]
-    )
 
 
 def _product_evaluation_dict(evaluation: Any) -> dict[str, Any]:

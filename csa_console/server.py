@@ -224,7 +224,7 @@ def _handler_factory(
     pilot_launch = PilotLaunchService(storage,assessment_id,session_id)
 
     class SubmissionHandler(BaseHTTPRequestHandler):
-        server_version = "CSA-Lab/5.7.0"
+        server_version = "CSA-Lab/5.7.0.1"
         protocol_version = "HTTP/1.1"
 
         def _pilot_cookie(self, name="__Host-CSA-Pilot"):

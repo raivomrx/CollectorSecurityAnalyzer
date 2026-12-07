@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from software.identity import installation_key
 from software.models import SoftwareInventory, SoftwareProduct
 from software.normalizer import DEFAULT_UNKNOWN_PRODUCTS_PATH, normalize_software
 from software.scope import classify_components
@@ -96,13 +97,9 @@ def _reconcile(observations):
     """Collapse identical uninstall observations and retain their multiplicity."""
     groups = {}
     for product in observations:
-        key = (
-            product.vendor.casefold(), product.product.casefold(), product.version,
-            product.architecture, product.scope, product.source,
-            product.uninstall_key, product.install_location, product.install_date,
-        )
-        groups.setdefault(key, []).append(product)
+        groups.setdefault(installation_key(product), []).append(product)
     return (
-        [replace(items[0], observation_count=len(items)) for items in groups.values()],
+        [replace(items[0], observation_count=sum(item.observation_count for item in items))
+         for items in groups.values()],
         [item for items in groups.values() if len(items) > 1 for item in items],
     )
