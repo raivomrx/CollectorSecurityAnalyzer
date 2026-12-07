@@ -374,15 +374,18 @@ def _cve_analysis_metadata(
     nvd_status = ("PARTIAL" if succeeded else "FAILED") if summary.api_errors else (
         "SUCCESS" if succeeded else "NOT_EVALUATED"
     )
+    discovery_traces = [
+        row.discovery_trace["productDiscovery"] for row in summary.product_evaluations
+        if "productDiscovery" in row.discovery_trace
+    ]
     provider_coverage = [
         {
             "provider": "NVD",
             "status": nvd_status,
             "evaluationCoverageStatus": "COMPLETE" if summary.coverage_complete else "PARTIAL",
             "fullyEvaluatedInstances": sum(
-                row.discovery_trace.get("productDiscovery", {}).get("nvdTerminalStatus", row.terminal_status) == "COMPLETED"
-                for row in summary.product_evaluations
-            ) if summary.product_evaluations else summary.evaluated_products,
+                trace["nvdTerminalStatus"] == "COMPLETED" for trace in discovery_traces
+            ) if discovery_traces else summary.evaluated_products,
             "eligibleInstances": summary.eligible_products,
             "recordsLoaded": len({item.cve.cve_id for item in assessments
                                   if not item.discovery_evidence or any(row["provider"] == "NVD" for row in item.discovery_evidence)}),

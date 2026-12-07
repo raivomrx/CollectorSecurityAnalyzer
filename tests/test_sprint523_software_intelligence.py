@@ -419,7 +419,7 @@ class SoftwareCoverageReportTests(unittest.TestCase):
             "Software not yet fully identified for vulnerability analysis",
             "Source trust",
             "cve.nvdUrl",
-            "cve.vendorAdvisoryUrls",
+            "installation.vendorAdvisoryUrls",
         ):
             self.assertIn(label, template)
 

@@ -227,8 +227,10 @@
       </tr>
       <tr id="{{ detail_id }}" class="expanded-cve-details searchable hidden" data-cve-detail-row="{{ detail_id }}"><td colspan="7">
         <div class="vulnerability-guidance">
-          {% if item.confirmed %}<p>For affected installations, use the vendor advisory to select a supported fixed release or mitigation. Recollect the installed version and rerun the analysis after applying it.</p>{% endif %}
-          {% if item.reviewRelationships %}<p>For installations marked for review, verify the stated conditions and version against the advisory before choosing a remediation. Reassess after verifying applicability.</p>{% endif %}
+          <h4>Recommended action</h4>
+          {% if item.confirmed %}<p>For affected installations, use the vendor advisory to select a supported fixed release or mitigation.</p>{% endif %}
+          {% if item.reviewRelationships %}<p>For installations marked for review, verify the stated conditions and version against the advisory before choosing a remediation.</p>{% endif %}
+          <h4>Verification</h4><p>Confirm the conditions on installations requiring review. After applying a change, recollect the installed version and rerun the analysis.</p>
         </div>
         <div class="cve-detail-grid">{% for cve in item.cves %}<article class="cve-detail">
           <h4><a href="{{ cve.recordUrl }}">{{ cve.cveId }}</a></h4>
@@ -240,10 +242,10 @@
             {% if installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution %}
             <details><summary>Technical evidence</summary>
               {% if installation.affectedVersionRange %}<p>Affected range: {{ installation.affectedVersionRange }}</p>{% endif %}
-              {% if installation.sourceResolution %}<p>{{ installation.sourceResolution.status|replace("_", " ") }}. {{ installation.sourceResolution.rationale }}</p>{% endif %}
+              {% if installation.sourceResolution %}<p><strong>Source trust</strong> {{ installation.sourceResolution.status|replace("_", " ") }}. {{ installation.sourceResolution.rationale }}</p>{% endif %}
               {% if installation.discoveryEvidence %}<pre>{{ installation.discoveryEvidence|json_pretty }}</pre>{% endif %}
             </details>{% endif %}
-            <p class="cve-links">{% if installation.knownExploited and installation.cisaUrl %}<a href="{{ installation.cisaUrl }}">CISA KEV &#8599;</a>{% endif %}{% for url in installation.vendorAdvisoryUrls %}<a href="{{ url }}">Vendor advisory &#8599;</a>{% endfor %}</p>
+            <p class="cve-links">{% if not installation.discoveryEvidence or installation.discoveryEvidence|selectattr("provider", "equalto", "NVD")|list %}<a href="{{ cve.nvdUrl }}">NVD &#8599;</a>{% endif %}{% if installation.knownExploited and installation.cisaUrl %}<a href="{{ installation.cisaUrl }}">CISA KEV &#8599;</a>{% endif %}{% for url in installation.vendorAdvisoryUrls %}<a href="{{ url }}">Vendor advisory &#8599;</a>{% endfor %}</p>
           </li>{% endfor %}</ul>
         </article>{% endfor %}</div>
       </td></tr>
