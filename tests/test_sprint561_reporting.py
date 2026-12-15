@@ -228,9 +228,18 @@ class ReportSemanticsTests(Sprint5TestCase):
     def test_remediation_is_product_version_cve_specific_and_kev_is_p1(self):
         model = self.generator.build_model(self.assessment.assessment_id)
         rows = [row for row in model["remediationPlan"] if "Demo Reader" in row["action"]]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["priority"], "P1")
-        self.assertEqual(rows[0]["relatedFindings"], ["CVE-2026-0001", "CVE-2026-0002"])
+        by_cve = {tuple(row["relatedFindings"]): row for row in rows}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(set(by_cve), {("CVE-2026-0001",), ("CVE-2026-0002",), ("CVE-2026-0003",)})
+        known_update = by_cve[("CVE-2026-0001",)]
+        self.assertEqual((known_update["kind"], known_update["priority"]), ("CVE_UPDATE", "P1"))
+        self.assertIn("fixed versions 2.1", known_update["action"])
+        other_update = by_cve[("CVE-2026-0002",)]
+        self.assertEqual(other_update["kind"], "CVE_UPDATE")
+        self.assertNotIn("2.1", other_update["action"])
+        review = by_cve[("CVE-2026-0003",)]
+        self.assertEqual((review["kind"], review["priority"]), ("CVE_REVIEW", "P3"))
+        self.assertTrue(all(len(row["affectedEndpoints"]) == 2 for row in rows))
         self.assertNotIn("CVE-001", str(model["remediationPlan"]))
         self.assertNotIn("known vulnerability assessment", str(model["priorityFindings"]).lower())
 

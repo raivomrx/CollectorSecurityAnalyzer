@@ -201,7 +201,7 @@
       <div class="metric"><span>Installations with CVE actions</span><strong>{{ model.cve.affectedOrReviewInstallations }}</strong></div>
       <div class="metric"><span>Critical CVEs with established exposure</span><strong>{{ model.cve.confirmedCriticalCves }}</strong></div>
       <div class="metric"><span>CVEs listed in CISA KEV</span><strong>{{ model.cve.knownExploitedVulnerabilities }}</strong></div>
-      <a class="metric metric-link" href="#software-evaluation-help"><span>Strict complete assessment</span><strong>{{ model.cve.evaluatedSoftwareInstances }} / {{ model.cve.eligibleSoftwareInstances }}</strong><small>Eligible installations in the declared source scope</small></a>
+      <a class="metric metric-link" href="#software-evaluation-help" aria-describedby="software-evaluation-help"><span>Strict complete assessment</span><strong>{{ model.cve.evaluatedSoftwareInstances }} / {{ model.cve.eligibleSoftwareInstances }}</strong><small>Eligible installations in the declared source scope</small></a>
     </div>
     <p><strong>Endpoint installations eligible:</strong> {{ model.cve.cveEligibleProducts }} &middot; <strong>Eligible instances evaluated:</strong> {{ model.cve.successfullyEvaluatedProducts }} &middot; <strong>Eligible instances not evaluated:</strong> {{ model.cve.notEvaluatedProducts }}</p>
     <p class="notice{% if not model.cve.coverageComplete %} warning{% endif %}">{% if not model.cve.coverageComplete %}<strong>CVE analysis not fully evaluated.</strong> {% endif %}{{ model.cve.coverageStatement }}</p>
