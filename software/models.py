@@ -104,6 +104,7 @@ class LifecycleResult:
     data_version: str
     confidence: int
     rationale: str
+    supplemental_source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

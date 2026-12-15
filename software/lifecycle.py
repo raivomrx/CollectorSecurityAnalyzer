@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from software.models import LifecycleResult, LifecycleStatus, SoftwareProduct
+from software.package_identity import DOTNET_TITLE
+from software.version import installed_version_evidence
 
 DEFAULT_PACK = Path(__file__).with_name("lifecycle_pack.json")
+VENDOR_SNAPSHOT = Path(__file__).with_name("vendor_lifecycle_snapshot.json")
+VENDOR_LINKS = {
+    "nodejs": "https://github.com/nodejs/Release#release-schedule",
+    "dotnet": "https://dotnet.microsoft.com/platform/support/policy/dotnet-core",
+}
 
 
 class LifecycleRepository:
     """Load and evaluate one immutable lifecycle content pack."""
 
-    def __init__(self, path: str | Path = DEFAULT_PACK) -> None:
+    def __init__(self, path: str | Path = DEFAULT_PACK, *, vendor_snapshot: Path | None = None) -> None:
         """Load lifecycle entries from a versioned JSON pack."""
 
         document = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -23,6 +32,15 @@ class LifecycleRepository:
         self.entries = [
             item for item in document["entries"] if isinstance(item, dict)
         ]
+        if vendor_snapshot is None and Path(path) == DEFAULT_PACK:
+            vendor_snapshot = VENDOR_SNAPSHOT
+        self.vendor_tracks = {}
+        self.vendor_checked = None
+        if vendor_snapshot and vendor_snapshot.is_file():
+            snapshot = json.loads(vendor_snapshot.read_text(encoding="utf-8"))
+            if snapshot.get("schema") == 1 and isinstance(snapshot.get("products"), dict):
+                self.vendor_tracks = snapshot["products"]
+                self.vendor_checked = _date(snapshot.get("checkedOn"))
 
     def assess(
         self,
@@ -34,6 +52,10 @@ class LifecycleRepository:
         """Return a conservative lifecycle result for installed software."""
 
         today = assessed_on or datetime.now(timezone.utc).date()
+        if self.vendor_checked and self.vendor_checked <= today:
+            result = self._assess_vendor_track(software, today, nearing_days)
+            if result is not None:
+                return result
         candidates = [
             item
             for item in self.entries
@@ -84,18 +106,14 @@ class LifecycleRepository:
         if entry.get("supportStatus") == "NOT_EVALUATED":
             status = LifecycleStatus.NOT_EVALUATED
             rationale = "Lifecycle requires a current vendor release feed"
-        elif end_date is None:
+        elif end_date is None and entry.get("supportStatus") == "SUPPORTED":
             status = LifecycleStatus.SUPPORTED
             rationale = "Lifecycle pack marks this release as supported"
-        elif today > end_date:
-            status = LifecycleStatus.OUT_OF_SUPPORT
-            rationale = f"Vendor support ended on {end_date.isoformat()}"
-        elif today + timedelta(days=nearing_days) >= end_date:
-            status = LifecycleStatus.NEARING_END_OF_SUPPORT
-            rationale = f"Vendor support ends within {nearing_days} days"
+        elif end_date is None:
+            status = LifecycleStatus.NOT_EVALUATED
+            rationale = "An authoritative support end date is unavailable"
         else:
-            status = LifecycleStatus.SUPPORTED
-            rationale = "Vendor support end date is outside the warning window"
+            status, rationale = _support_status(end_date, today, nearing_days)
         return _result(
             software,
             status,
@@ -105,6 +123,46 @@ class LifecycleRepository:
             int(entry.get("confidence", 90)),
             rationale,
         )
+
+    def _assess_vendor_track(self, software, today, nearing_days):
+        publisher = software.vendor.strip().casefold()
+        title = software.product.strip()
+        if publisher in {"node.js foundation", "node.js contributors", "openjs foundation"} and title.casefold() == "node.js":
+            product = "nodejs"
+        elif publisher in {"microsoft", "microsoft corporation", "microsoft corp."} and (
+            title.casefold() == ".net" or (
+                DOTNET_TITLE.fullmatch(title) and ("runtime" in title.casefold())
+            )
+        ):
+            if software.component_scope.get("classification") in {"PACKAGING_ARTIFACT", "VERIFIED_COVERED_COMPONENT"}:
+                return None
+            package = software.normalization_trace.get("packageIdentity", {})
+            if package.get("role") == "DESKTOP_BUNDLE":
+                return None
+            product = "dotnet"
+        else:
+            return None
+        evidence = installed_version_evidence(software)
+        digits = re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,5}){2,3}", evidence.interpreted or "")
+        version = evidence.interpreted.split(".") if digits and not evidence.reason else []
+        track_key = ".".join(version[:1 if product == "nodejs" else 2])
+        track = self.vendor_tracks.get(product, {}).get(track_key, {})
+        source = VENDOR_LINKS[product]
+        data_version = f"CSA-VENDOR-LIFECYCLE-{self.vendor_checked.isoformat()}"
+        if today > self.vendor_checked + timedelta(days=90):
+            return _result(software, LifecycleStatus.NOT_EVALUATED, None, source, data_version, 0,
+                           "Vendor lifecycle snapshot requires refresh")
+        end = _date(track.get("endsOn"))
+        if not version or end is None:
+            return _result(software, LifecycleStatus.UNKNOWN_VERSION if not version else LifecycleStatus.NOT_EVALUATED,
+                           None, source, data_version, 0, "Installed release could not be matched to a dated vendor branch")
+        status, rationale = _support_status(end, today, nearing_days)
+        secondary = _date(track.get("supplementEndsOn"))
+        if secondary:
+            rationale += (". endoflife.date corroborates the vendor date" if secondary == end else
+                          f". endoflife.date lists {secondary.isoformat()}. CSA used the vendor date")
+        return replace(_result(software, status, end, source, data_version, 100, rationale),
+                       supplemental_source=f"https://endoflife.date/{product}" if secondary else None)
 
     def assess_inventory(
         self,
@@ -135,6 +193,14 @@ def _date(value: Any) -> date | None:
         return date.fromisoformat(str(value)) if value else None
     except ValueError:
         return None
+
+
+def _support_status(end, today, nearing_days):
+    if today > end:
+        return LifecycleStatus.OUT_OF_SUPPORT, f"Vendor support ended on {end.isoformat()}"
+    if today + timedelta(days=nearing_days) >= end:
+        return LifecycleStatus.NEARING_END_OF_SUPPORT, f"Vendor support ends on {end.isoformat()}"
+    return LifecycleStatus.SUPPORTED, "Vendor support end date is outside the warning window"
 
 
 def _assess_policy(

@@ -1,0 +1,228 @@
+{
+  "checkedOn": "2026-12-15",
+  "feeds": {
+    "dotnet": {
+      "sha256": "6957788d49c58d22bf577e8a0314e9d4341c4ca66f9989c3f1e60ff0d4fd1eba",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"
+    },
+    "dotnetSupplement": {
+      "sha256": "947b19ba76b561bc4b56a597f307fc4640db3267af833e8c8766ae7b48abebdb",
+      "url": "https://endoflife.date/api/v1/products/dotnet/"
+    },
+    "nodejs": {
+      "sha256": "50fe35a4df02398f741fdffbc666aceca323fcdb7f46d05af93145bf610d0049",
+      "url": "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
+    },
+    "nodejsSupplement": {
+      "sha256": "9b56f74a31ca65e0fd3106546e8916ca8a9e78e26f9fa098d3fb93504b448564",
+      "url": "https://endoflife.date/api/v1/products/nodejs/"
+    }
+  },
+  "products": {
+    "dotnet": {
+      "1.0": {
+        "endsOn": "2019-06-27",
+        "publishedBy": "2019-05-14",
+        "supplementEndsOn": "2019-06-27"
+      },
+      "1.1": {
+        "endsOn": "2019-06-27",
+        "publishedBy": "2019-05-14",
+        "supplementEndsOn": "2019-06-27"
+      },
+      "10.0": {
+        "endsOn": "2028-11-14",
+        "publishedBy": "2026-12-08",
+        "supplementEndsOn": null
+      },
+      "11.0": {
+        "endsOn": "2028-11-14",
+        "publishedBy": "2026-12-08",
+        "supplementEndsOn": null
+      },
+      "2.0": {
+        "endsOn": "2018-10-01",
+        "publishedBy": "2018-07-10",
+        "supplementEndsOn": "2018-10-01"
+      },
+      "2.1": {
+        "endsOn": "2021-08-21",
+        "publishedBy": "2021-08-19",
+        "supplementEndsOn": "2021-08-21"
+      },
+      "2.2": {
+        "endsOn": "2019-12-23",
+        "publishedBy": "2019-11-19",
+        "supplementEndsOn": "2019-12-23"
+      },
+      "3.0": {
+        "endsOn": "2020-03-03",
+        "publishedBy": "2020-02-18",
+        "supplementEndsOn": "2020-03-03"
+      },
+      "3.1": {
+        "endsOn": "2022-12-13",
+        "publishedBy": "2022-12-13",
+        "supplementEndsOn": "2022-12-13"
+      },
+      "5.0": {
+        "endsOn": "2022-05-10",
+        "publishedBy": "2022-05-10",
+        "supplementEndsOn": null
+      },
+      "6.0": {
+        "endsOn": "2024-11-12",
+        "publishedBy": "2024-11-12",
+        "supplementEndsOn": null
+      },
+      "7.0": {
+        "endsOn": "2024-05-14",
+        "publishedBy": "2024-05-28",
+        "supplementEndsOn": null
+      },
+      "8.0": {
+        "endsOn": "2026-11-10",
+        "publishedBy": "2026-11-10",
+        "supplementEndsOn": null
+      },
+      "9.0": {
+        "endsOn": "2026-11-10",
+        "publishedBy": "2026-11-10",
+        "supplementEndsOn": null
+      }
+    },
+    "nodejs": {
+      "0.10": {
+        "endsOn": "2016-10-31",
+        "publishedBy": "2013-03-11",
+        "supplementEndsOn": null
+      },
+      "0.12": {
+        "endsOn": "2016-12-31",
+        "publishedBy": "2015-02-06",
+        "supplementEndsOn": null
+      },
+      "0.8": {
+        "endsOn": "2014-07-31",
+        "publishedBy": "2012-06-25",
+        "supplementEndsOn": null
+      },
+      "10": {
+        "endsOn": "2021-04-30",
+        "publishedBy": "2018-04-24",
+        "supplementEndsOn": "2021-04-30"
+      },
+      "11": {
+        "endsOn": "2019-06-01",
+        "publishedBy": "2018-10-23",
+        "supplementEndsOn": "2019-06-30"
+      },
+      "12": {
+        "endsOn": "2022-04-30",
+        "publishedBy": "2019-04-23",
+        "supplementEndsOn": "2022-04-30"
+      },
+      "13": {
+        "endsOn": "2020-06-01",
+        "publishedBy": "2019-10-22",
+        "supplementEndsOn": "2020-06-01"
+      },
+      "14": {
+        "endsOn": "2023-04-30",
+        "publishedBy": "2020-04-21",
+        "supplementEndsOn": "2023-04-30"
+      },
+      "15": {
+        "endsOn": "2021-06-01",
+        "publishedBy": "2020-10-20",
+        "supplementEndsOn": "2021-06-01"
+      },
+      "16": {
+        "endsOn": "2023-09-11",
+        "publishedBy": "2021-04-20",
+        "supplementEndsOn": "2023-09-11"
+      },
+      "17": {
+        "endsOn": "2022-06-01",
+        "publishedBy": "2021-10-19",
+        "supplementEndsOn": "2022-06-01"
+      },
+      "18": {
+        "endsOn": "2025-04-30",
+        "publishedBy": "2022-04-19",
+        "supplementEndsOn": "2025-04-30"
+      },
+      "19": {
+        "endsOn": "2023-06-01",
+        "publishedBy": "2022-10-18",
+        "supplementEndsOn": "2023-06-01"
+      },
+      "20": {
+        "endsOn": "2026-04-30",
+        "publishedBy": "2023-04-18",
+        "supplementEndsOn": "2026-04-30"
+      },
+      "21": {
+        "endsOn": "2024-06-01",
+        "publishedBy": "2023-10-17",
+        "supplementEndsOn": "2024-06-01"
+      },
+      "22": {
+        "endsOn": "2027-04-30",
+        "publishedBy": "2024-04-24",
+        "supplementEndsOn": "2027-04-30"
+      },
+      "23": {
+        "endsOn": "2025-06-01",
+        "publishedBy": "2024-10-16",
+        "supplementEndsOn": "2025-06-01"
+      },
+      "24": {
+        "endsOn": "2028-04-30",
+        "publishedBy": "2025-05-06",
+        "supplementEndsOn": "2028-04-30"
+      },
+      "25": {
+        "endsOn": "2026-06-01",
+        "publishedBy": "2025-10-15",
+        "supplementEndsOn": "2026-06-01"
+      },
+      "26": {
+        "endsOn": "2029-04-30",
+        "publishedBy": "2026-05-05",
+        "supplementEndsOn": "2029-04-30"
+      },
+      "4": {
+        "endsOn": "2018-04-30",
+        "publishedBy": "2015-09-08",
+        "supplementEndsOn": "2018-04-30"
+      },
+      "5": {
+        "endsOn": "2016-06-30",
+        "publishedBy": "2015-10-29",
+        "supplementEndsOn": "2016-06-30"
+      },
+      "6": {
+        "endsOn": "2019-04-30",
+        "publishedBy": "2016-04-26",
+        "supplementEndsOn": "2019-04-30"
+      },
+      "7": {
+        "endsOn": "2017-06-30",
+        "publishedBy": "2016-10-25",
+        "supplementEndsOn": "2017-06-30"
+      },
+      "8": {
+        "endsOn": "2019-12-31",
+        "publishedBy": "2017-05-30",
+        "supplementEndsOn": "2019-12-31"
+      },
+      "9": {
+        "endsOn": "2018-06-30",
+        "publishedBy": "2017-10-01",
+        "supplementEndsOn": "2018-06-30"
+      }
+    }
+  },
+  "schema": 1
+}

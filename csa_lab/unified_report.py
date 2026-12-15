@@ -234,8 +234,9 @@ class UnifiedReportGenerator:
         for finding in fleet_findings:
             finding["observations"] = _finding_observations(finding, endpoints)
             finding["verification"] = _verification_for_finding(finding)
-        priority_actions = _priority_actions(endpoints, fleet_findings)
-        remediation_plan = _remediation_plan(priority_actions, fleet_findings)
+        software_actions = _software_remediation(endpoints, cve["relationships"])
+        priority_actions = _priority_actions(endpoints, fleet_findings, software_actions)
+        remediation_plan = _remediation_plan(priority_actions, fleet_findings, software_actions)
         main_limitations = _main_coverage_limitations(endpoints, cve)
         executive_endpoint_metrics = _executive_endpoint_metrics(endpoints)
         malware_product_inventory = _malware_product_inventory(endpoints)
@@ -297,7 +298,7 @@ class UnifiedReportGenerator:
                 if any(link["anchor"] == "finding-details-" + finding["anchorId"] for link in row["findingLinks"])
             ]
         for action in remediation_plan:
-            action["relatedFindingLinks"] = [
+            action["relatedFindingLinks"] = action.get("softwareLinks", []) + [
                 {"anchor": "finding-details-" + finding["anchorId"], "label": finding.get("displayId", finding["ruleId"])}
                 for finding in fleet_findings
                 if finding["ruleId"] in action["relatedFindings"]
@@ -305,7 +306,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0.2",
+            "reportVersion": "CSA-5.7.0.3",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -1028,6 +1029,10 @@ def _cve_relationships(
                         ),
                         "installedVersion": str(
                             software.get("displayVersion") or "Unknown"
+                        ),
+                        "evaluatedVersion": (
+                            software.get("normalizationTrace", {}).get("version", {}).get("interpretedVersion")
+                            or software.get("displayVersion") or "Unknown"
                         ),
                         "normalizedProduct": str(
                             software.get("normalizedProduct") or software.get("displayName") or "Unknown"
@@ -2249,10 +2254,21 @@ def _aggregate_software(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
         for endpoint in endpoints
         for row in endpoint.get("softwareResults", [])
     ]
+    lifecycle_rows = [
+        row for endpoint in endpoints
+        for row in _deduplicated_software_instances(endpoint.get("softwareResults", []))
+        if row.get("componentScope", {}).get("classification") not in {"PACKAGING_ARTIFACT", "VERIFIED_COVERED_COMPONENT"}
+    ]
     return {
         "installedRecords": len(rows),
+        "lifecycleScope": len(lifecycle_rows),
+        "lifecycleAssessed": sum(
+            row.get("lifecycleStatus") in {"SUPPORTED", "OUT_OF_SUPPORT", "NEARING_END_OF_SUPPORT"}
+            for row in lifecycle_rows
+        ),
+        "lifecycleInventoryEndpoints": sum(bool(endpoint.get("softwareResults")) for endpoint in endpoints),
         "unsupportedCount": sum(
-            1 for row in rows
+            1 for row in lifecycle_rows
             if row.get("lifecycleStatus") == "OUT_OF_SUPPORT"
         ),
         "nearingEndOfSupportCount": sum(
@@ -2885,12 +2901,19 @@ def _software_is_cve_eligible(item: dict[str, Any]) -> bool:
 
 
 def _priority_actions(
-    endpoints: list[dict[str, Any]], findings: list[dict[str, Any]]
+    endpoints: list[dict[str, Any]], findings: list[dict[str, Any]],
+    software_actions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Rank and deduplicate up to five concrete remediation actions."""
 
     candidates: list[tuple[int, str, dict[str, Any]]] = []
-    for finding in findings:
+    for row in software_actions or []:
+        if row["kind"] in {"CVE_UPDATE", "LIFECYCLE"}:
+            score = 100 if row.get("priority") == "P1" else (
+                80 if row["kind"] == "LIFECYCLE" else 90 if row["riskReduction"] == "Critical" else 85
+            )
+            candidates.append((score, row["action"], row))
+    for finding in findings if software_actions is None else []:
         if finding.get("kind") != "SOFTWARE_CVE":
             continue
         known_exploited = bool(finding.get("knownExploitedCveIds"))
@@ -2926,7 +2949,7 @@ def _priority_actions(
             )
         )
     unsupported = [item["displayName"] for item in endpoints if item.get("unsupportedSoftwareCount", 0)]
-    if unsupported:
+    if unsupported and software_actions is None:
         candidates.append((80, "unsupported", _action("Upgrade or remove unsupported software", "Vendor support has ended for installed software.", unsupported, "High", "Medium", ["LIFECYCLE"], "Verify the replacement release is supported by the vendor.")))
     for finding in findings:
         if finding["ruleId"] == "BIT-001" and finding["severity"] in {"CRITICAL", "HIGH"}:
@@ -2957,13 +2980,17 @@ def _priority_actions(
 def _remediation_plan(
     priority_actions: list[dict[str, Any]],
     findings: list[dict[str, Any]],
+    software_actions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Build an action-centric, deduplicated remediation plan."""
 
     grouped: dict[str, dict[str, Any]] = {}
     for action in priority_actions:
-        grouped[action["action"].casefold()] = dict(action)
+        if software_actions is None or not action.get("kind"):
+            grouped[action["action"].casefold()] = dict(action)
     for finding in findings:
+        if software_actions is not None and finding.get("kind") == "SOFTWARE_CVE":
+            continue
         if is_internal_summary_control(str(finding.get("ruleId", ""))) and finding.get("kind") != "SOFTWARE_CVE":
             continue
         recommendation = str(finding.get("recommendation", "")).strip()
@@ -3001,7 +3028,7 @@ def _remediation_plan(
             )
     severity_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
     rows = sorted(
-        grouped.values(),
+        [*grouped.values(), *(software_actions or [])],
         key=lambda item: (
             0 if item.get("priority") == "P1" else 1,
             severity_rank.get(item["riskReduction"], 4),
@@ -3017,6 +3044,96 @@ def _remediation_plan(
                 "Ranked by confirmed severity and remediation ordering"
             )
     return rows
+
+
+def _software_remediation(endpoints, relationships):
+    """Keep distinct update paths, review actions and support migrations."""
+    grouped = {}
+
+    def add(key, row, endpoint, anchor, label, identifiers, sources=()):
+        group = grouped.setdefault(key, {
+            **row, "affectedEndpoints": set(), "relatedFindings": set(),
+            "softwareLinks": {}, "sources": set(), "installationCves": {}, "estimatedEffort": "Review required",
+        })
+        group["affectedEndpoints"].add(endpoint)
+        group["relatedFindings"].update(identifiers)
+        group["sources"].update(link for raw in sources if (link := safe_https(raw)))
+        group["softwareLinks"][anchor] = {"anchor": anchor, "label": label}
+        if identifiers:
+            group["installationCves"].setdefault(anchor, set()).update(identifiers)
+        return group
+
+    for relation in relationships:
+        vendor, product = relation["normalizedVendor"], relation["normalizedProduct"]
+        name, version = relation["software"], relation["evaluatedVersion"]
+        review = relation["reviewState"] == "REVIEW_REQUIRED"
+        fixes = () if review else tuple(sorted(set(relation["fixedVersions"])))
+        key = (vendor.casefold(), product.casefold(), "review" if review else "update", fixes or (version,))
+        if review:
+            action = f"Verify CVE applicability for {name} {version} against the listed vendor conditions."
+            reason = "The installed software requires an applicability review."
+        elif fixes:
+            action = f"Remediate {name} using the vendor-listed fixed versions {', '.join(fixes)} or the applicable vendor mitigation."
+            reason = "The affected installations share a documented vendor update path."
+        else:
+            action = f"Check vendor guidance and update affected {name} {version} to a supported fixed release or apply a mitigation."
+            reason = "Vulnerability applicability is established for the affected installations."
+        group = add(key, {
+            "action": action, "reason": reason, "riskReduction": "Review" if review else "Unknown",
+            "kind": "CVE_REVIEW" if review else "CVE_UPDATE",
+            "verificationGuidance": (
+                "Check the installed version and prerequisites against the advisory before choosing a remediation."
+                if review else "Recollect the installed version or mitigation evidence and rerun CVE analysis."
+            ),
+        }, relation["endpoint"], relation["softwareAnchor"], f"{name} {version}",
+            [relation["cveId"]], [relation["recordUrl"], *relation["vendorAdvisoryUrls"]])
+        if review:
+            group.update(priority="P3", priorityBasis="Verify applicability")
+        else:
+            severity = str(relation["severity"]).title()
+            if SEVERITY_ORDER.get(severity.upper(), 9) < SEVERITY_ORDER.get(group["riskReduction"].upper(), 9):
+                group["riskReduction"] = severity
+            if relation["knownExploited"]:
+                group.update(priority="P1", priorityBasis="Confirmed affected CVE is listed in CISA KEV")
+
+    for endpoint in endpoints:
+        for row in endpoint.get("softwareResults", []):
+            if row.get("lifecycleStatus") != "OUT_OF_SUPPORT" or row.get("componentScope", {}).get("classification") in {
+                "PACKAGING_ARTIFACT", "VERIFIED_COVERED_COMPONENT",
+            }:
+                continue
+            name, version = _product_label(row), str(row.get("displayVersion") or "Unknown")
+            key = (*_software_identity_key(row)[:2], version, "vendor support")
+            add(key, {
+                "action": f"Replace or upgrade unsupported {name} {version} to a vendor-supported release. Remove it if unused.",
+                "reason": "Vendor support for the installed release has ended.",
+                "riskReduction": "Maintenance",
+                "kind": "LIFECYCLE",
+                "verificationGuidance": "Check application dependencies, confirm the replacement is within vendor support, and recollect the installed version.",
+                "priority": "P2", "priorityBasis": "Vendor support has ended",
+            }, endpoint["displayName"], row["anchorId"], f"{name} {version}", (),
+                [row.get("lifecycleSource"), row.get("lifecycleSupplementalSource")])
+        summary = endpoint.get("cveSummary", {})
+        ids = sorted(set(summary.get("summaryOnlyConfirmedCveIds", ())) | set(summary.get("summaryOnlyPossibleCveIds", ())))
+        if ids:
+            add(("legacy", "verify installation attribution"), {
+                "action": "Reanalyse legacy CVE findings to identify the installed software and verify applicability.",
+                "reason": "The stored CVE summary identifies CVEs without installation-level evidence.",
+                "riskReduction": "Review", "priority": "P3", "priorityBasis": "Verify installation attribution",
+                "kind": "CVE_REVIEW",
+                "verificationGuidance": "Regenerate the assessment and confirm that each legacy CVE has a documented outcome.",
+            }, endpoint["displayName"], endpoint["anchorId"], endpoint["displayName"], ids)
+
+    return [
+        {**row, "affectedEndpoints": sorted(row["affectedEndpoints"]), "relatedFindings": sorted(row["relatedFindings"]),
+         "softwareLinks": sorted(row["softwareLinks"].values(), key=lambda link: (link["label"], link["anchor"])),
+         "installationCves": [
+             {**row["softwareLinks"][anchor], "cveIds": sorted(ids)}
+             for anchor, ids in sorted(row["installationCves"].items())
+         ],
+         "sources": sorted(row["sources"])}
+        for row in grouped.values()
+    ]
 
 
 def _finding_observations(

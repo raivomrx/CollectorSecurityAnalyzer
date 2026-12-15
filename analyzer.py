@@ -674,6 +674,7 @@ def _software_results(
                     else None
                 ),
                 "lifecycleSource": lifecycle.source,
+                "lifecycleSupplementalSource": lifecycle.supplemental_source,
                 "lifecycleDataVersion": lifecycle.data_version,
                 "lifecycleConfidence": lifecycle.confidence,
                 "lifecycleRationale": lifecycle.rationale,
