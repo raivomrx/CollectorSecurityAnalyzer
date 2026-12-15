@@ -51,5 +51,14 @@ installation evidence, and keeps confirmed affected KEV actions at P1.
 Unattributed legacy CVE summaries receive an analysis-review action.
 Vulnerability applicability, risk logic and evidence schemas are unchanged.
 
-The private pilot remains **HOLD** for public release. The product owner
-performs live HOME/LAB acceptance.
+## Validation
+
+Report regressions check the dynamic BitLocker counts, hidden unassessed
+lifecycle card, assessed zero, unique CVE count and per-installation remediation
+for review and update. Synthetic reports for 1, 2, 10 and 100 endpoints were
+opened in Edge at 390, 540 and 1440 pixels. All summary cards fit their container.
+The Windows packaging workflow checks the packaged Join page, the EXE download,
+Quick Run copying and elevated-process refusal for EXE, PowerShell and CMD.
+
+Public release remains **HOLD** pending Architect review and product-owner
+HOME/LAB acceptance.
