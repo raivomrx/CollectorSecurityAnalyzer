@@ -25,7 +25,7 @@ namespace CSA.Collector
                 if (args.Length > 1 || args.Length == 1 && args[0] != "--quick-run")
                     throw new InvalidDataException("CSA-PILOT-ARGUMENTS");
                 RejectElevatedProcess();
-                Console.Title = "CSA Security Assessment";
+                Console.Title = "Collector Security Analyzer (CSA)";
                 Console.WriteLine("CSA phase: VERIFY / private assessor-approved Collector");
                 using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("CSA.Pilot"))
                 using (MemoryStream memory = new MemoryStream())

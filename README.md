@@ -1,6 +1,6 @@
-# Collector Security Analyzer
+# Collector Security Analyzer (CSA)
 
-## Download CSA Lab for Windows
+## Download Collector Security Analyzer (CSA) for Windows
 
 ### Latest verified pilot installer: CSA Lab 5.7.0.3
 
@@ -10,7 +10,7 @@
    [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49543344894),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
-3. Open CSA Lab and create a **new assessment** to obtain the updated Collector.
+3. Open Collector Security Analyzer (CSA) and create a **new assessment** to obtain the updated Collector.
 
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.

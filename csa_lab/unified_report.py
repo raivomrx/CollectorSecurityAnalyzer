@@ -33,6 +33,7 @@ from software.intelligence_worklist import intelligence_worklist
 from software.scope import coverage_bridge
 from cve.discovery_metrics import discovery_metrics
 from cve.discovery_snapshot import safe_https
+from cve.discovery import node_fixed_release
 
 TEMPLATE_ROOT = Path(__file__).resolve().parent / "templates"
 FRAMEWORK_ROOT = Path(__file__).resolve().parents[1] / "frameworks"
@@ -306,7 +307,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0.3",
+            "reportVersion": "CSA-5.7.0.4",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -371,10 +372,8 @@ class UnifiedReportGenerator:
                         "active_protection_confirmed", False
                     )
                 ),
-                "healthyPostureEndpoints": sum(
-                    1 for item in endpoints
-                    if item["malwareProtection"].get("status") == "PASS"
-                ),
+                "attentionEndpoints": _antivirus_attention(endpoints),
+                "healthyPostureEndpoints": status_summary["malwareProtection"].get("PASS", 0),
                 "activeProductCounts": dict(sorted(Counter(
                     item["malwareProtection"]["active_product"]
                     for item in endpoints
@@ -986,6 +985,7 @@ def _cve_relationships(
     seen: set[tuple[str, str, str, str]] = set()
     for endpoint in endpoints:
         for software in endpoint.get("softwareResults", []):
+            installed_version = _customer_version(software)
             software_anchor = (
                 f"software-{_slug(endpoint['submissionId'])}-"
                 f"{_slug(str(software.get('productKey') or software.get('displayName')))}"
@@ -1023,17 +1023,11 @@ def _cve_relationships(
                         ),
                         "knownExploited": bool(cve.get("cisaKev", False)),
                         "priority": cve.get("priority", cve.get("priorityLevel")),
-                        "software": _name_without_version(
-                            str(software.get("displayName", "Unknown")),
-                            str(software.get("displayVersion") or "Unknown"),
-                        ),
-                        "installedVersion": str(
-                            software.get("displayVersion") or "Unknown"
-                        ),
-                        "evaluatedVersion": (
-                            software.get("normalizationTrace", {}).get("version", {}).get("interpretedVersion")
-                            or software.get("displayVersion") or "Unknown"
-                        ),
+                        "software": _product_label(software),
+                        "installedVersion": installed_version,
+                        "evaluatedVersion": installed_version,
+                        "rawInstalledVersion": str(software.get("displayVersion") or "Unknown"),
+                        "lifecycleStatus": software.get("lifecycleStatus"),
                         "normalizedProduct": str(
                             software.get("normalizedProduct") or software.get("displayName") or "Unknown"
                         ),
@@ -1574,6 +1568,27 @@ def _malware_protection_detail(findings: list[dict[str, Any]]) -> dict[str, Any]
                     "status": finding.get("status", "NOT_EVALUATED"),
                 }
     return default
+
+
+def _antivirus_attention(endpoints):
+    actions = {
+        "FAIL": "Check the active antivirus product and restore the protection or signature setting identified below.",
+        "PARTIAL": "Verify the unresolved checks with Windows Security or the antivirus management console, then collect again.",
+        "NOT_EVALUATED": "Collect antivirus evidence again or confirm protection and signature status in the antivirus console.",
+        "ERROR": "Check the antivirus evidence source and repeat the assessment.",
+    }
+    rows = []
+    for endpoint in endpoints:
+        posture = endpoint["malwareProtection"]
+        status = posture.get("status") or "NOT_EVALUATED"
+        reason = posture.get("reason")
+        if status == "PASS":
+            if not (posture.get("freshness_conflict") or posture.get("registration_conflict")):
+                continue
+            status, reason = "PARTIAL", "Antivirus evidence sources disagree."
+        rows.append(dict(name=endpoint["displayName"], anchor=endpoint["anchorId"], status=status,
+                         reason=reason, action=actions.get(status, actions["PARTIAL"])))
+    return rows
 
 
 def _malware_product_inventory(
@@ -2302,6 +2317,7 @@ def _vulnerability_exposure(
                 "confirmed": set(),
                 "possible": set(),
                 "highestCvss": None,
+                "highestSeverity": "UNKNOWN",
                 "knownExploited": set(),
                 "confirmedKnownExploited": set(),
                 "reviewRelationships": 0,
@@ -2327,6 +2343,8 @@ def _vulnerability_exposure(
         score = relationship.get("cvss")
         if score is not None:
             row["highestCvss"] = max(float(score), row["highestCvss"] or 0.0)
+        if SEVERITY_ORDER.get(relationship["severity"], 9) < SEVERITY_ORDER.get(row["highestSeverity"], 9):
+            row["highestSeverity"] = relationship["severity"]
         if relationship["knownExploited"]:
             row["knownExploited"].add(cve_id)
             if relationship["applicability"] == "CONFIRMED":
@@ -2346,6 +2364,7 @@ def _vulnerability_exposure(
                 "confirmed": len(row["confirmed"]),
                 "possible": len(row["possible"]),
                 "highestCvss": row["highestCvss"],
+                "highestSeverity": row["highestSeverity"],
                 "knownExploited": len(row["knownExploited"]),
                 "confirmedKnownExploited": len(row["confirmedKnownExploited"]),
                 "reviewRelationships": row["reviewRelationships"],
@@ -2430,9 +2449,7 @@ def _software_matrix(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
                     or name.casefold() in {"anydesk", "teamviewer", "screenconnect"},
                 },
             )
-            row["versions"].setdefault(endpoint["displayName"], set()).add(str(
-                software.get("displayVersion") or "Installed"
-            ))
+            row["versions"].setdefault(endpoint["displayName"], set()).add(_customer_version(software))
             row["installedOn"].add(endpoint["displayName"])
             row["endpointLinks"][endpoint["displayName"]] = endpoint.get(
                 "anchorId", f"endpoint-{_slug(endpoint['displayName'])}"
@@ -2852,8 +2869,17 @@ def _product_label(item: dict[str, Any]) -> str:
     """Avoid rendering an installed version twice in the software table."""
 
     name = str(item.get("displayName") or "Unknown")
-    version = str(item.get("displayVersion") or "").strip()
+    version = _customer_version(item)
+    if version == "Unverified":
+        version = str(item.get("displayVersion") or "")
     return _name_without_version(name, version)
+
+
+def _customer_version(software):
+    trace = (software.get("normalizationTrace") or {}).get("version") or {}
+    if "interpretedVersion" in trace:
+        return str(trace["interpretedVersion"] or "Unverified")
+    return str(software.get("displayVersion") or "Unknown")
 
 
 def _name_without_version(name: str, version: str) -> str:
@@ -3049,6 +3075,12 @@ def _remediation_plan(
 def _software_remediation(endpoints, relationships):
     """Keep distinct update paths, review actions and support migrations."""
     grouped = {}
+    node_branches = defaultdict(list)
+    for relation in relationships:
+        if (_is_node(relation) and relation["reviewState"] != "REVIEW_REQUIRED"
+                and relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
+            node_branches[relation["evaluatedVersion"].split(".")[0]].append(relation)
+    node_updates = {branch: node_fixed_release(rows) for branch, rows in node_branches.items()}
 
     def add(key, row, endpoint, anchor, label, identifiers, sources=()):
         group = grouped.setdefault(key, {
@@ -3068,7 +3100,14 @@ def _software_remediation(endpoints, relationships):
         name, version = relation["software"], relation["evaluatedVersion"]
         review = relation["reviewState"] == "REVIEW_REQUIRED"
         fixes = () if review else tuple(sorted(set(relation["fixedVersions"])))
-        key = (vendor.casefold(), product.casefold(), "review" if review else "update", fixes or (version,))
+        key_path = fixes or (version,)
+        if not review and _is_node(relation):
+            supported = relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}
+            shared = node_updates.get(version.split(".")[0]) if supported else None
+            update = (shared or node_fixed_release([relation])) if supported else None
+            fixes = (update,) if update else ()
+            key_path = fixes or (version, relation["cveId"])
+        key = (vendor.casefold(), product.casefold(), "review" if review else "update", key_path)
         if review:
             action = f"Verify CVE applicability for {name} {version} against the listed vendor conditions."
             reason = "The installed software requires an applicability review."
@@ -3102,7 +3141,7 @@ def _software_remediation(endpoints, relationships):
                 "PACKAGING_ARTIFACT", "VERIFIED_COVERED_COMPONENT",
             }:
                 continue
-            name, version = _product_label(row), str(row.get("displayVersion") or "Unknown")
+            name, version = _product_label(row), _customer_version(row)
             key = (*_software_identity_key(row)[:2], version, "vendor support")
             add(key, {
                 "action": f"Replace or upgrade unsupported {name} {version} to a vendor-supported release. Remove it if unused.",
@@ -3136,6 +3175,12 @@ def _software_remediation(endpoints, relationships):
     ]
 
 
+def _is_node(relation):
+    return relation["normalizedProduct"].casefold() == "node.js" and relation["normalizedVendor"].casefold() in {
+        "node.js", "node.js foundation", "node.js contributors", "openjs foundation",
+    }
+
+
 def _finding_observations(
     finding: dict[str, Any], endpoints: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -3148,7 +3193,7 @@ def _finding_observations(
             observed_cves = {
                 cve["cveId"]
                 for software in endpoint.get("softwareResults", [])
-                if (software.get("normalizedVendor"), software.get("normalizedProduct"), software.get("displayVersion"))
+                if (software.get("normalizedVendor"), software.get("normalizedProduct"), _customer_version(software))
                 == (finding["normalizedVendor"], finding["normalizedProduct"], finding["installedVersion"])
                 for cve in software.get("cveDetails", [])
                 if cve.get("matchStatus") in {"AFFECTED", "CONFIRMED"} and cve.get("cveId")

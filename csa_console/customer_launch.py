@@ -121,10 +121,10 @@ def render(name, view=None, *, network_options=None, development=False, activati
         from csa_console.quick_start import PORTAL_SCRIPT
         script="<script>"+PORTAL_SCRIPT+"</script>"
     return ('<!doctype html><html lang="et"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>CSA Security Assessment</title><style>body{font:16px Segoe UI,sans-serif;background:#182128;color:#edf2f5;margin:0}'
+        '<title>Collector Security Analyzer (CSA)</title><style>body{font:16px Segoe UI,sans-serif;background:#182128;color:#edf2f5;margin:0}'
         'main{box-sizing:border-box;max-width:780px;margin:4px auto;padding:20px;background:#182229;border-radius:18px}h1{font-size:21px;margin:0 0 16px}h2{font-size:16px;margin:0 0 16px}h2 span{color:#8dd9ce;margin-right:8px}h2 small{float:right;color:#00bb61;background:#10382d;padding:3px 8px;border-radius:14px;font-size:12px}'
         'section{padding:22px 0 20px;border-top:1px solid #40535b}details{padding:8px 0 0;font-size:12px}summary{cursor:pointer;color:#adbec7}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}'
         'button,.button{background:#49b9a1;color:#10251f;border:0;border-radius:5px;padding:12px;cursor:pointer;text-decoration:none}'
-        'button,.button{display:block;box-sizing:border-box;width:100%;text-align:center;font:600 16px Segoe UI,sans-serif;padding:15px}.privacy,footer{color:#bfccd2;font-size:12px}.privacy{border-top:1px solid #40535b;padding-top:22px}footer{color:#819ca9}main>p{font-size:14px;margin-bottom:20px}@media(max-width:600px){main{margin:0;border-radius:0;padding:20px}h2 small{font-size:10px}}</style><main><h1>CSA Security Assessment</h1><p>Assessment: '+escape(name)+'</p>'+
+        'button,.button{display:block;box-sizing:border-box;width:100%;text-align:center;font:600 16px Segoe UI,sans-serif;padding:15px}.privacy,footer{color:#bfccd2;font-size:12px}.privacy{border-top:1px solid #40535b;padding-top:22px}footer{color:#819ca9}main>p{font-size:14px;margin-bottom:20px}@media(max-width:600px){main{margin:0;border-radius:0;padding:20px}h2 small{font-size:10px}}</style><main><h1>Collector Security Analyzer (CSA)</h1><p>Assessment: '+escape(name)+'</p>'+
         body+'<p class="privacy">No installation required. Passwords, private keys and personal documents are not collected.</p>'
         '<footer>Collector '+escape(COLLECTOR_VERSION)+'</footer></main>'+script+'</html>').encode("utf-8")

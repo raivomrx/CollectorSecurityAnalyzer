@@ -1,4 +1,4 @@
-# CSA Lab kiirjuhend
+# Collector Security Analyzer (CSA) kiirjuhend
 
 **5.6.8.3 arenduskandidaat: UNSIGNED LAB ONLY. Avalik väljalase HOLD.**
 Kasuta [uut Joini ettevalmistuse ja kliendi käivituse juhendit](sprint-5.6.8.3-join-portal.md).
@@ -20,7 +20,7 @@ ei tõesta sõltumatut usaldust. Kliendipiloot vajab eraldi vastuvõttu.
 
 [PowerShell Copy & Paste eelvaade ja usaldusnõuded](sprint-5.6.5-quick-start.md#eesti-keeles)
 
-1. Ava laboriarvutis **CSA Lab**.
+1. Ava laboriarvutis **Collector Security Analyzer (CSA)**.
 2. Vajuta **New Assessment**.
 3. Sisesta nimi ja testarvutite arv.
 4. Kinnita õige Private või Domain võrguliides.

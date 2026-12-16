@@ -603,7 +603,8 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
     )
     if not rows and not nvd:
         return rows
-    alternate = discovered and discovered.rows and any(row["status"] == "COMPLETE" for row in discovered.lookups)
+    completed_sources = {lookup["provider"] for lookup in lookups if lookup["status"] == "COMPLETE"}
+    alternate = discovered and any(row.cve.source_identifier in completed_sources for row in discovered.rows)
     complete_lookup = status in {"COMPLETE", "EMPTY"} or alternate
     prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
     _complete_evaluation(evaluation, rows, strict=True)

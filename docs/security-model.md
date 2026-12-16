@@ -1,4 +1,4 @@
-# CSA Lab Security Model
+# Collector Security Analyzer (CSA) security model
 
 ## Trust Boundaries
 

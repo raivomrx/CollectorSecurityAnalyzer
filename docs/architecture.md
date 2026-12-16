@@ -1,4 +1,4 @@
-# CSA Lab Architecture
+# Collector Security Analyzer (CSA) architecture
 
 ## Component Flow
 

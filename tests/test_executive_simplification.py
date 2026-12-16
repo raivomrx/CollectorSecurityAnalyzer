@@ -4,13 +4,65 @@ from datetime import date
 import re
 import unittest
 
-from csa_lab.unified_report import _aggregate_software, _executive_endpoint_metrics, _software_remediation
+from csa_lab.unified_report import (
+    _aggregate_software, _antivirus_attention, _cve_relationships, _executive_endpoint_metrics,
+    _malware_protection_detail, _software_matrix, _software_remediation, _vulnerability_exposure,
+)
 from software.lifecycle import LifecycleRepository
 from software.models import LifecycleStatus
 from software.normalizer import normalize_software
 
 
 class ExecutiveSimplificationTests(unittest.TestCase):
+    def test_customer_views_use_interpreted_release_and_keep_raw_msi_version(self):
+        version = "3.12.4"
+        software = {"displayName": "Python 3.12.4 (64-bit)", "displayVersion": "3.12.4150.0",
+                    "productKey": "python-fixture", "installationKey": "python-fixture", "publisher": "Python Software Foundation",
+                    "normalizedProduct": "Python", "normalizedVendor": "Python Software Foundation", "lifecycleStatus": "OUT_OF_SUPPORT",
+                    "normalizationTrace": {"version": {"interpretedVersion": version, "reasonCode": "CPYTHON_MSI_TITLE_MATCHED"}},
+                    "cveDetails": [{"cveId": "CVE-2099-5405", "matchStatus": "AFFECTED", "severity": "UNKNOWN"}]}
+        endpoints = [{"displayName": "Fixture", "anchorId": "endpoint-one", "submissionId": "one", "softwareResults": [software]}]
+        relations = _cve_relationships(endpoints)
+        self.assertEqual(relations[0]["rawInstalledVersion"], "3.12.4150.0")
+        self.assertEqual(relations[0]["software"], "Python (64-bit)")
+        self.assertEqual(_vulnerability_exposure(endpoints)[0]["installedVersion"], version)
+        self.assertEqual(_software_matrix(endpoints)["rows"][0]["versionDisplay"], version)
+        self.assertTrue(all(version in row["action"] for row in _software_remediation(endpoints, relations)))
+        self.assertTrue(all("3.12.4150.0" not in row["action"] for row in _software_remediation(endpoints, relations)))
+
+    def test_antivirus_attention_counts_each_endpoint_and_retains_uncertainty(self):
+        statuses = (("Healthy", "PASS", False), ("Unhealthy", "FAIL", False),
+                    ("Conflict", "PARTIAL", True), ("Unavailable", "NOT_EVALUATED", False))
+        endpoints = []
+        for name, status, conflict in statuses:
+            findings = [{"finding": {"rule_id": "AV-001", "status": status,
+                                    "evidence": {"freshness_conflict": conflict, "registration_conflict": conflict,
+                                                 "active_protection_confirmed": status in {"PASS", "PARTIAL"}}}}] if name != "Unavailable" else []
+            endpoints.append({"displayName": name, "anchorId": name.lower(), "malwareProtection": _malware_protection_detail(findings)})
+        attention = _antivirus_attention(endpoints)
+        self.assertEqual([(row["name"], row["status"]) for row in attention], list((name, status) for name, status, _ in statuses[1:]))
+        self.assertIn("Verify the unresolved checks", attention[1]["action"])
+        self.assertNotIn("restore", attention[2]["action"].lower())
+        self.assertTrue(endpoints[2]["malwareProtection"]["active_protection_confirmed"])
+
+    def test_node_upgrade_is_shared_only_when_supported_and_fixed_for_all(self):
+        def relation(number, patch, bounds, support="SUPPORTED"):
+            return {"normalizedVendor": "Node.js Foundation", "normalizedProduct": "Node.js", "software": "Node.js",
+                    "evaluatedVersion": "24.0.0", "reviewState": "AFFECTED", "fixedVersions": [patch],
+                    "endpoint": "Fixture", "softwareAnchor": "node", "cveId": f"CVE-2099-54{number:02d}",
+                    "recordUrl": "https://example.invalid/advisory", "vendorAdvisoryUrls": [],
+                    "knownExploited": False, "severity": "HIGH", "lifecycleStatus": support,
+                    "discoveryEvidence": [{"provider": "NODEJS_VENDOR", "state": "AFFECTED", "stale": False,
+                                           "ranges": [{"fixed": bounds, "platforms": ["win32"]}]}]}
+        shared = _software_remediation([], [relation(6, "24.1.0", "^24.1.0"), relation(7, "24.2.0", "^24.2.0")])
+        self.assertEqual(len(shared), 1)
+        self.assertIn("24.2.0", shared[0]["action"])
+        self.assertEqual(shared[0]["relatedFindings"], ["CVE-2099-5406", "CVE-2099-5407"])
+        split = _software_remediation([], [relation(6, "24.1.0", "=24.1.0"), relation(7, "24.2.0", "^24.2.0")])
+        self.assertEqual(len(split), 2)
+        end_of_support = _software_remediation([], [relation(6, "24.1.0", "^24.1.0", "OUT_OF_SUPPORT")])
+        self.assertNotIn("24.1.0", end_of_support[0]["action"])
+
     def test_vendor_lifecycle_boundaries_and_supplement(self):
         repository = LifecycleRepository()
         observed_on = date(2026, 12, 15)
@@ -93,4 +145,4 @@ class ExecutiveSimplificationTests(unittest.TestCase):
                 ]}])
                 partial = html.render(model=data, **options).split('<section id="executive"', 1)[1].split("</section>", 1)[0]
                 self.assertIn("Software outside vendor support</span><strong>0</strong>", partial)
-                self.assertIn("Support assessed for 1 / 2 inventoried installations", partial)
+                self.assertIn("Support status established for 1 / 2 independent software installations", partial)

@@ -49,9 +49,9 @@
     } catch (error) {
       throw new Error(error.name === "AbortError"
         ? "CSA-LAB-TIMEOUT: Lab did not respond within 15 seconds. Check the Lab window and retry the status request. Collected evidence is retained."
-        : "CSA-LAB-CONNECTION: Connection to the local Lab was lost. Reopen CSA Lab to recover completed results and retry incomplete analysis.");
+        : "CSA-LAB-CONNECTION: Connection to the local Lab was lost. Reopen Collector Security Analyzer (CSA) to recover completed results and retry incomplete analysis.");
     } finally { window.clearTimeout(timeout); }
-    if (!response.ok) throw new Error(data.message || data.error || "CSA Lab request failed");
+    if (!response.ok) throw new Error(data.message || data.error || "Assessment request failed");
     return data;
   }
 
@@ -861,9 +861,9 @@
     document.querySelectorAll("[data-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.panel !== button.dataset.tab));
   }));
   $("exit-button").addEventListener("click", async () => {
-    if (!window.confirm("Exit CSA Lab and close active collection access?")) return;
+    if (!window.confirm("Exit Collector Security Analyzer (CSA) and close active collection access?")) return;
     await request("/api/v1/shutdown", { method: "POST" });
-    document.body.textContent = "CSA Lab has closed. You may close this browser tab.";
+    document.body.textContent = "Collector Security Analyzer (CSA) has closed. You may close this browser tab.";
   });
 
   window.setInterval(() => {

@@ -8,7 +8,8 @@ import zlib
 
 from cve.cna_applicability import evaluate_cna_applicability
 from cve.cpe_resolver import parse_cpe23_components
-from cve.discovery_identity import CNA_FAMILIES, DiscoveryIdentity, cna_family, discovery_identity
+from cve.discovery_advisories import advisory_outcome, cvss_fields, valid_target
+from cve.discovery_identity import CNA_FAMILIES, MSRC_FAMILIES, NUGET_RUNTIME_PACKAGES, DiscoveryIdentity, cna_family, discovery_identity
 from cve.discovery_snapshot import CVE_ID, MAX_FAMILY_ROWS, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot, safe_https, utc_date
 from cve.environment import architecture_identity, platform_matches
 from cve.exceptions import CveProductDeadline
@@ -18,7 +19,12 @@ from cve.providers.cve_program import parse_cna_affected
 
 _STABLE_NODE = re.compile(r"(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})", re.ASCII)
 _STALE_AGE = timedelta(days=14)
-_SOURCE_FAMILIES = {"CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"})}
+_PACKAGE_FAMILIES = frozenset(family for family, _ in NUGET_RUNTIME_PACKAGES.values())
+_PACKAGE_PROVIDERS = frozenset({"OSV", "GITHUB_ADVISORY"})
+_SOURCE_FAMILIES = {
+    "CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"}), "MSRC": MSRC_FAMILIES,
+    "OSV": _PACKAGE_FAMILIES, "GITHUB_ADVISORY": _PACKAGE_FAMILIES,
+}
 
 
 @dataclass(slots=True)
@@ -64,16 +70,25 @@ class ProductDiscovery:
             if identity is None or identity.family not in families:
                 trace["reason"] = "IDENTITY_OUTSIDE_SOURCE_SCOPE"
                 continue
+            if provider in _PACKAGE_PROVIDERS and not identity.package:
+                trace["reason"] = "PACKAGE_IDENTITY_UNVERIFIED"
+                continue
             snapshot = self.snapshots.get(provider)
             if snapshot is None:
                 trace.update(status="FAILED", reason="SNAPSHOT_UNAVAILABLE")
                 continue
             trace.update(snapshotAt=snapshot["snapshotAt"], revision=snapshot["revision"],
                          scope=identity.family, indexSha256=self.revisions[provider])
-            if identity.family not in snapshot["products"]:
+            if snapshot.get("datasetScope"):
+                trace["datasetScope"] = snapshot["datasetScope"]
+            key = identity.package if provider in _PACKAGE_PROVIDERS else identity.family
+            if key not in snapshot["products"]:
                 trace["reason"] = "FAMILY_UNAVAILABLE_IN_SNAPSHOT"
                 continue
-            records = snapshot["products"][identity.family]
+            records = snapshot["products"][key]
+            if provider == "MSRC" and identity.version.interpreted and not identity.version.reason:
+                version = identity.version.interpreted
+                records = [row for row in records if _may_cover_branch(row, version)]
             stale = self.now - utc_date(snapshot["snapshotAt"]) > _STALE_AGE
             trace["status"] = "STALE" if stale else "COMPLETE" if records else "EMPTY"
             for record in records[:MAX_FAMILY_ROWS]:
@@ -87,26 +102,40 @@ class ProductDiscovery:
                     trace.update(status="PARTIAL", reason="MALFORMED_ADVISORY")
                     continue
                 if (provider == "CVE_LIST_CNA" and not isinstance(record.get("affected"), list)
-                        or provider == "NODEJS_VENDOR" and not all(isinstance(record.get(key), str) for key in ("affected", "fixed"))):
+                        or provider == "NODEJS_VENDOR" and not all(isinstance(record.get(field), str) for field in ("affected", "fixed"))
+                        or provider in _PACKAGE_PROVIDERS | {"MSRC"} and (
+                            not isinstance(record.get("targets"), list) or not record["targets"]
+                            or not all(map(valid_target, record["targets"])))):
                     trace.update(status="PARTIAL", reason="MALFORMED_ADVISORY")
                     continue
                 trace["records"] += 1
                 if cve in self.rejected:
                     continue
-                outcome = (_cna_outcome(software, identity, record) if provider == "CVE_LIST_CNA"
-                           else _node_outcome(identity, record))
+                if provider == "CVE_LIST_CNA":
+                    outcome = _cna_outcome(software, identity, record)
+                elif provider == "NODEJS_VENDOR":
+                    outcome = _node_outcome(identity, record)
+                else:
+                    outcome = advisory_outcome(identity, record)
                 if outcome is None:
                     continue
                 status, reason, code, fixed, ranges = outcome
-                if stale:
-                    if status == Status.NOT_AFFECTED:
-                        continue
+                if stale and status == Status.NOT_AFFECTED:
+                    continue
+                if stale and status != Status.NOT_EVALUATED:
                     status, reason, code = Status.POSSIBLY_AFFECTED, "Advisory snapshot requires refresh", "PROVIDER_STALE"
                 result.rows.append(_assessment(software, identity, provider, record, trace,
                                                status, reason, code, fixed, ranges, stale))
             if len(records) > MAX_FAMILY_ROWS:
                 trace.update(status="PARTIAL", reason="SOURCE_RECORD_LIMIT")
         return result
+
+
+def _may_cover_branch(record, version):
+    targets = record.get("targets")
+    return not isinstance(targets, list) or not targets or any(
+        not valid_target(row) or not row.get("branch") or version.startswith(row["branch"] + ".") for row in targets
+    )
 
 
 def _known_constraints(identity, item):
@@ -142,8 +171,7 @@ def _known_constraints(identity, item):
 
 
 def _cna_outcome(software, identity, record):
-    if (identity.version.reason or not identity.version.interpreted
-            or not isinstance(record.get("affected"), list) or not record["affected"]):
+    if not record["affected"]:
         return None
     scoped = []
     pending = []
@@ -191,8 +219,16 @@ def _cna_outcome(software, identity, record):
     elif version_possible == Status.AFFECTED and (pending or status == Status.NOT_EVALUATED):
         status, reason, code = (Status.POSSIBLY_AFFECTED, "The CNA version range matches; platform or advisory conditions require verification",
                                 "ADVISORY_CONDITIONS_UNRESOLVED")
-    elif not pending and (status == Status.NOT_AFFECTED or exclusions and not scoped):
+    elif (version_possible == Status.NOT_AFFECTED or
+          not pending and (status == Status.NOT_AFFECTED or exclusions and not scoped)):
         status, reason, code = Status.NOT_AFFECTED, reason if scoped else "Advisory platform or architecture is disjoint", "CNA_EXPLICIT_EXCLUSION"
+    elif scoped or pending:
+        code = reason.partition(":")[0]
+        if code in {"MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "APPLICABILITY_INCOMPLETE"}:
+            code = "ADVISORY_CONDITIONS_UNRESOLVED"
+        elif not re.fullmatch(r"[A-Z_]+", code):
+            code = "ADVISORY_CONDITIONS_UNRESOLVED"
+        status = Status.POSSIBLY_AFFECTED
     else:
         return None
     evidence = [{"start": row.version, "lessThan": row.less_than, "lessThanOrEqual": row.less_than_or_equal,
@@ -270,19 +306,38 @@ def _node_outcome(identity, record):
                                        "fixed": record.get("fixed"), "platforms": platforms}]
 
 
+def node_fixed_release(relationships):
+    """Find an advertised same-major upgrade covered by every vendor fix range."""
+    constraints = []
+    candidates = set()
+    for relation in relationships:
+        installed = _node_version(relation.get("evaluatedVersion"))
+        if installed is None:
+            return None
+        ranges = [item["fixed"] for evidence in relation.get("discoveryEvidence", [])
+                  if evidence.get("provider") == "NODEJS_VENDOR" and evidence.get("state") == "AFFECTED" and not evidence.get("stale")
+                  for item in evidence.get("ranges", []) if item.get("fixed") and {"all", "win32"}.intersection(item.get("platforms") or [])]
+        if not ranges:
+            return None
+        constraints.append((installed, ranges))
+        candidates.update(version for version in relation["fixedVersions"] if _node_version(version) is not None)
+    for candidate in sorted(candidates, key=_node_version):
+        version = _node_version(candidate)
+        if all(version[0] == installed[0] and version > installed and all(_node_range(version, bounds) is True for bounds in ranges)
+               for installed, ranges in constraints):
+            return candidate
+    return None
+
+
 def _assessment(software, identity, provider, row, lookup, status, reason, code, fixed, ranges, stale):
     cve = row["id"]
     references = [url for raw in row.get("references", []) if (url := safe_https(raw))] if isinstance(row.get("references"), list) else []
     references.insert(0, f"https://www.cve.org/CVERecord?id={cve}")
     cvss = row.get("cvss") if isinstance(row.get("cvss"), dict) else {}
-    score = cvss.get("baseScore")
-    if not isinstance(score, (int, float)) or isinstance(score, bool) or not 0 <= score <= 10:
-        score = None
-    severity = str(cvss.get("baseSeverity") or row.get("severity") or "UNKNOWN").upper()
-    if severity not in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}:
-        severity = "UNKNOWN"
+    metrics = cvss_fields(cvss.get("baseScore"), cvss.get("vector"), cvss.get("baseSeverity") or row.get("severity"))
+    score = metrics["baseScore"]
     record = CveRecord(cve, "", utc_date(row.get("published")), utc_date(row.get("modified")),
-                       cvss.get("version") if score is not None else None, score, severity, None, [],
+                       metrics["version"] or cvss.get("version"), score, metrics["baseSeverity"], metrics["vector"], [],
                        references, [], provider, "Published", CveDataQuality.PARTIAL,
                        vendor_advisory_urls=references[1:])
     evidence = {
@@ -291,7 +346,7 @@ def _assessment(software, identity, provider, row, lookup, status, reason, code,
         "versionSource": identity.version.source, "snapshotAt": lookup["snapshotAt"],
         "revision": lookup["revision"], "recordUpdatedAt": row.get("modified"), "stale": stale,
         "authority": row.get("authority", "Node.js Security WG"), "references": references,
-        "fixedVersion": fixed,
+        "fixedVersion": fixed, "cvss": metrics,
     }
     return CveAssessment(software, None, record, status, reason, 90 if status != Status.POSSIBLY_AFFECTED else 50,
                          reason_code=code, operating_system=identity.operating_system, discovery_evidence=[evidence])
@@ -313,16 +368,21 @@ def merge_assessments(nvd, independent, rejected):
         available = authority or rows
         statuses = {row.applicability for row in available}
         conflict = Status.AFFECTED in statuses and Status.NOT_AFFECTED in statuses
-        winner = next((row for row in available if row.applicability == Status.AFFECTED), None) or next(
-            (row for row in available if row.applicability == Status.NOT_AFFECTED), available[-1])
+        order = {Status.AFFECTED: 0, Status.NOT_AFFECTED: 1, Status.POSSIBLY_AFFECTED: 2, Status.NOT_EVALUATED: 3}
+        winner = min(available, key=lambda row: order[row.applicability])
         trace = []
         for row in rows:
             trace.extend(row.discovery_evidence or [{"provider": "NVD", "state": row.applicability.value,
                                                      "reasonCode": row.reason_code, "reason": row.reason,
+                                                     "cvss": cvss_fields(row.cve.cvss_score, row.cve.vector, row.cve.severity),
                                                      "recordUpdatedAt": row.cve.last_modified.isoformat() if row.cve.last_modified else None,
                                                      "references": [url for link in row.cve.references if (url := safe_https(link))]}])
         cve = winner.cve
-        scores = next((row.cve for row in rows if row.cve.cvss_score is not None), cve) if cve.cvss_score is None else cve
+        scores = cve
+        if scores.cvss_score is None:
+            scores = next((row.cve for row in rows if row.cve.cvss_score is not None), scores)
+        if scores.cvss_score is None and scores.severity == "UNKNOWN":
+            scores = next((row.cve for row in rows if row.cve.severity in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}), scores)
         merged_record = replace(cve, cvss_score=scores.cvss_score, cvss_version=scores.cvss_version,
                                 severity=scores.severity, vector=scores.vector,
                                 references=list(dict.fromkeys(url for entry in trace for url in entry["references"])),

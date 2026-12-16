@@ -584,7 +584,7 @@ class LabServiceTests(unittest.TestCase):
             timeout=5,
         )
         self.assertEqual(unavailable.status_code, 410)
-        self.assertIn("CSA Security Assessment", unavailable.text)
+        self.assertIn("Collector Security Analyzer (CSA)", unavailable.text)
         self.assertIn("hindaja poole", unavailable.text)
         self.assertNotIn("PORTAL_UNAVAILABLE", unavailable.text)
         download = requests.get(

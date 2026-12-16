@@ -24,6 +24,10 @@ class SourceType(str, Enum):
     CVE_PROGRAM_CONTAINER = "CVE_PROGRAM_CONTAINER"
     CISA_ADP = "CISA_ADP"
     OTHER_ADP = "OTHER_ADP"
+    MSRC = "MSRC"
+    OSV = "OSV"
+    GITHUB_ADVISORY = "GITHUB_ADVISORY"
+    NODEJS_VENDOR = "NODEJS_VENDOR"
 
 
 class ExploitationStatus(str, Enum):

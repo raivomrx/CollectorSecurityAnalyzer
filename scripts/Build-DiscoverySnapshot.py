@@ -170,7 +170,7 @@ def build(archive, provider, archive_sha256, revision, at, base=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider", choices=SOURCE_FILES, required=True)
+    parser.add_argument("--provider", choices=UPSTREAM, required=True)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--revision", required=True)

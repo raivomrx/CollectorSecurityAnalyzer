@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="csa-csrf" content="__CSA_CSRF__">
-  <title>CSA Lab</title>
+  <title>Collector Security Analyzer (CSA)</title>
   <script>
     (() => {
       const preference = "__CSA_THEME__";
@@ -23,12 +23,12 @@
 <header class="app-header">
   <div class="brand">
     <img src="__CSA_LOGO__" alt="" width="36" height="36">
-    <div><strong>CSA Lab</strong><span>Security Assessment Console</span></div>
+    <div><strong>Collector Security Analyzer (CSA)</strong></div>
   </div>
   <div class="header-actions">
     <span id="connection-state" class="status status-ok">Local console</span>
     <button id="settings-button" class="icon-button" type="button" title="Settings" aria-label="Settings">&#9881;</button>
-    <button id="exit-button" class="icon-button" type="button" title="Exit CSA Lab" aria-label="Exit CSA Lab">&#10005;</button>
+    <button id="exit-button" class="icon-button" type="button" title="Exit Collector Security Analyzer (CSA)" aria-label="Exit Collector Security Analyzer (CSA)">&#10005;</button>
   </div>
 </header>
 
@@ -49,7 +49,7 @@
   <main id="workspace" tabindex="-1">
     <section id="home-view" class="view">
       <div class="workspace-heading">
-        <div><p class="eyebrow">CSA Security Assessment</p><h1>Assessment workspace</h1></div>
+        <div><h1>Assessment workspace</h1></div>
         <button id="home-new-assessment" type="button">New Assessment</button>
       </div>
       <div class="empty-state">
@@ -105,7 +105,7 @@
               <div><dt>Join code</dt><dd id="join-code" class="join-code"></dd></div>
               <div><dt>Full URL</dt><dd id="portal-url"></dd></div>
             </dl>
-            <p>The temporary certificate may cause a browser warning. Verify that the address matches this CSA Lab computer. Collector submission still uses certificate pinning.</p>
+            <p>The temporary certificate may cause a browser warning. Verify that the address matches this assessment computer. Collector submission still uses certificate pinning.</p>
           </div>
           <div class="action-row">
             <button id="copy-portal" type="button">Copy URL</button>
@@ -219,7 +219,7 @@
 
 <dialog id="settings-dialog">
   <form method="dialog">
-    <header><div><p class="eyebrow">CSA Lab</p><h2>Settings</h2></div><button class="icon-button" value="cancel" aria-label="Close">&#10005;</button></header>
+    <header><div><h2>Settings</h2></div><button class="icon-button" value="cancel" aria-label="Close">&#10005;</button></header>
     <div class="settings-layout">
       <div class="settings-tabs" role="tablist">
         <button type="button" class="settings-tab active" data-tab="general">General</button>
@@ -238,7 +238,7 @@
         <section data-panel="general"><h3>General</h3><p>Language: English. Reports open in the system browser.</p></section>
         <section data-panel="appearance" class="hidden">
           <h3>Appearance</h3>
-          <p>Choose how CSA Lab follows the Windows display theme.</p>
+          <p>Choose how Collector Security Analyzer (CSA) follows the Windows display theme.</p>
           <fieldset class="theme-selector">
             <legend>Theme</legend>
             <label><input type="radio" name="theme" value="system">System</label>
@@ -249,7 +249,7 @@
         <section data-panel="storage" class="hidden"><h3>Storage</h3><p>Assessment data is stored outside the installation directory with restricted access.</p></section>
         <section data-panel="network" class="hidden"><h3>Network</h3><p>CSA uses the interface and source subnet confirmed in each assessment.</p></section>
         <section data-panel="tls" class="hidden"><h3>TLS Certificate</h3><p>Generated assessment certificates are the current fallback. Collector identity validation is pinned and cannot be bypassed.</p></section>
-        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.0.3, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
+        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.0.4, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
         <section data-panel="distribution" class="hidden"><h3>Collector distribution</h3>
           <h4>Pilot readiness / Enroll trust</h4>
           <h4>Hindaja kinnitatud privaatne piloot — ADR 5682</h4>

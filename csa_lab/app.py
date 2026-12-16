@@ -14,7 +14,7 @@ from csa_lab.web import LabAdminServer
 def main(argv: list[str] | None = None) -> None:
     """Start the localhost administration UI and managed collection runtime."""
 
-    parser = argparse.ArgumentParser(description="CSA Lab")
+    parser = argparse.ArgumentParser(description="Collector Security Analyzer (CSA)")
     parser.add_argument("--data-root")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--admin-port", type=int, default=0)

@@ -14,7 +14,10 @@ SCHEMA = 1
 MAX_INDEX_BYTES = 16 * 1024 * 1024
 MAX_FAMILY_ROWS = 1500
 SNAPSHOT_DIRECTORY = Path(__file__).resolve().parents[1] / "software" / "vulnerability_sources"
-SOURCE_FILES = {"CVE_LIST_CNA": "cve-list.json.gz", "NODEJS_VENDOR": "node-core.json.gz"}
+SOURCE_FILES = {
+    "CVE_LIST_CNA": "cve-list.json.gz", "NODEJS_VENDOR": "node-core.json.gz",
+    "MSRC": "msrc.json.gz", "OSV": "osv-nuget.json.gz", "GITHUB_ADVISORY": "github-advisory.json.gz",
+}
 
 
 def utc_date(value):

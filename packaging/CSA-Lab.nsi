@@ -1,9 +1,9 @@
 Unicode True
 !include "MUI2.nsh"
 
-!define PRODUCT_NAME "CSA Lab"
-!define PRODUCT_VERSION "5.7.0.3"
-!define PRODUCT_PUBLISHER "CollectorSecurityAnalyzer"
+!define PRODUCT_NAME "Collector Security Analyzer (CSA)"
+!define PRODUCT_VERSION "5.7.0.4"
+!define PRODUCT_PUBLISHER "Collector Security Analyzer (CSA)"
 !define PRODUCT_EXE "CSA-Lab.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CSA Lab"
 
@@ -13,13 +13,13 @@ InstallDir "$LOCALAPPDATA\Programs\CSA Lab"
 InstallDirRegKey HKCU "Software\CollectorSecurityAnalyzer\CSA Lab" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-BrandingText "CollectorSecurityAnalyzer"
+BrandingText "${PRODUCT_NAME}"
 ShowInstDetails show
 ShowUninstDetails show
 
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "Open CSA Lab"
+!define MUI_FINISHPAGE_RUN_TEXT "Open ${PRODUCT_NAME}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -33,15 +33,17 @@ VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${PRODUCT_VERSION}"
 
-Section "CSA Lab" SEC_MAIN
+Section "${PRODUCT_NAME}" SEC_MAIN
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /r "..\dist\CSA-Lab\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\CSA Lab"
-  CreateShortcut "$SMPROGRAMS\CSA Lab\CSA Lab.lnk" "$INSTDIR\${PRODUCT_EXE}"
-  CreateShortcut "$SMPROGRAMS\CSA Lab\Uninstall CSA Lab.lnk" "$INSTDIR\Uninstall.exe"
+  Delete "$SMPROGRAMS\CSA Lab\CSA Lab.lnk"
+  Delete "$SMPROGRAMS\CSA Lab\Uninstall CSA Lab.lnk"
+  CreateShortcut "$SMPROGRAMS\CSA Lab\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXE}"
+  CreateShortcut "$SMPROGRAMS\CSA Lab\Uninstall ${PRODUCT_NAME}.lnk" "$INSTDIR\Uninstall.exe"
 
   WriteRegStr HKCU "Software\CollectorSecurityAnalyzer\CSA Lab" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT_NAME}"
@@ -55,8 +57,8 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\CSA Lab\CSA Lab.lnk"
-  Delete "$SMPROGRAMS\CSA Lab\Uninstall CSA Lab.lnk"
+  Delete "$SMPROGRAMS\CSA Lab\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\CSA Lab\Uninstall ${PRODUCT_NAME}.lnk"
   RMDir "$SMPROGRAMS\CSA Lab"
   RMDir /r "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

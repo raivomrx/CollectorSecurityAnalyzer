@@ -172,7 +172,8 @@ class ProductDiscoveryTests(unittest.TestCase):
         bad = self.scan(products, ProductDiscovery(self.path, now=_NOW))
         lookup = bad.product_evaluations[0].discovery_trace["productDiscovery"]["lookups"]
         self.assertEqual({row["provider"]: row["status"] for row in lookup},
-                         {"NVD": "NOT_ATTEMPTED", "CVE_LIST_CNA": "FAILED", "NODEJS_VENDOR": "NOT_ATTEMPTED"})
+                         {"NVD": "NOT_ATTEMPTED", "CVE_LIST_CNA": "FAILED", "NODEJS_VENDOR": "NOT_ATTEMPTED",
+                          "MSRC": "FAILED", "OSV": "NOT_ATTEMPTED", "GITHUB_ADVISORY": "NOT_ATTEMPTED"})
 
     def test_nvd_outage_and_cancel_checkpoint_keep_authoritative_hit(self):
         products = self.inventory(_registration())

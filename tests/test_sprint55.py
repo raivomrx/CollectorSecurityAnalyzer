@@ -133,8 +133,8 @@ class ProductIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             software = normalize_software(
                 "Malwarebytes",
-                "Malwarebytes version 5.7.0.328",
-                "5.7.0.328",
+                "Malwarebytes version 5.7.0.428",
+                "5.7.0.428",
                 unknown_products_path=Path(temporary) / "unknown.json",
             )
         self.assertEqual(software.normalized_product, "Malwarebytes")
@@ -322,7 +322,7 @@ class KevAndAvReportingTests(unittest.TestCase):
         }
         software = [
             {"normalizedProduct": "Microsoft Defender Antivirus", "displayVersion": "4.18", "publisher": "Microsoft"},
-            {"normalizedProduct": "Malwarebytes", "displayVersion": "5.7.0.328", "publisher": "Malwarebytes"},
+            {"normalizedProduct": "Malwarebytes", "displayVersion": "5.7.0.428", "publisher": "Malwarebytes"},
         ]
         result = _reconcile_malware_inventory(posture, software)
         installed = {item["name"]: item for item in result["installed_security_products"]}

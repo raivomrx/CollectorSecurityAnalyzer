@@ -5,6 +5,7 @@ import re
 
 from cve.environment import architecture_identity, os_identity
 from software.models import SoftwareProduct
+from software.package_identity import DOTNET_TITLE
 from software.version import VersionEvidence, installed_version_evidence
 
 
@@ -14,6 +15,7 @@ class DiscoveryIdentity:
     version: VersionEvidence
     architecture: str | None
     operating_system: str
+    package: str | None = None
 
 
 _MICROSOFT_NAMES = {
@@ -21,8 +23,22 @@ _MICROSOFT_NAMES = {
     "visual studio code insiders": "vscode-insiders",
     "visual studio code - insiders": "vscode-insiders",
     "edge webview2 runtime": "webview2",
+    "edge": "edge",
     "onedrive": "onedrive",
 }
+_DOTNET_PACKAGES = {
+    "dotnet-runtime": "Microsoft.NETCore.App.Runtime",
+    "dotnet-desktop": "Microsoft.WindowsDesktop.App.Runtime",
+    "dotnet-aspnet": "Microsoft.AspNetCore.App.Runtime",
+}
+NUGET_RUNTIME_PACKAGES = {
+    f"{name}.win-{arch}".casefold(): (family, arch)
+    for family, name in _DOTNET_PACKAGES.items() for arch in ("x86", "x64", "arm64")
+}
+_ASPNET = re.compile(r"microsoft asp\.net core (?P<release>[0-9]+\.[0-9]+\.[0-9]+) - shared framework \((?P<arch>x64|x86|arm64)\)", re.I)
+_VC_REDIST = re.compile(r"microsoft visual c\+\+ (?P<years>20[0-9]{2}(?:-20[0-9]{2})?) redistributable \((?P<arch>x86|x64|arm64)\)(?: - [0-9.]+)?", re.I)
+_VC_UNIFIED = frozenset({"2015", "2017", "2019", "2022", "2015-2019", "2015-2022", "2015-2026"})
+MSRC_FAMILIES = frozenset({"vscode", "vscode-insiders", "edge", "webview2", "onedrive", "vc-redist-14", *_DOTNET_PACKAGES})
 _CNA_FAMILIES = {
     ("microsoft", "microsoft", "visual studio code"): "vscode",
     ("microsoft", "microsoft", "visual studio code - insiders"): "vscode-insiders",
@@ -63,9 +79,25 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
     name = software.product.casefold()
     evidence = installed_version_evidence(software)
     family = None
+    arch = architecture_identity(software.architecture)
+    package = None
     if vendor in {"microsoft", "microsoft corporation", "microsoft corp."}:
         label = re.sub(r" \((?:user|system)\)$", "", name.removeprefix("microsoft "))
         family = _MICROSOFT_NAMES.get(label)
+        if match := DOTNET_TITLE.fullmatch(name):
+            runtime = match["family"].casefold()
+            if runtime in {"windows desktop runtime", ".net windows desktop runtime", ".net runtime"}:
+                family = "dotnet-runtime" if runtime == ".net runtime" else "dotnet-desktop"
+        elif match := _ASPNET.fullmatch(name):
+            family = "dotnet-aspnet"
+        elif (match := _VC_REDIST.fullmatch(name)) and match["years"] in _VC_UNIFIED:
+            family = "vc-redist-14"
+        if match and family in _DOTNET_PACKAGES:
+            if not evidence.reason and evidence.interpreted == match["release"] and arch in {None, match["arch"]}:
+                arch = match["arch"]
+                package = f"{_DOTNET_PACKAGES[family]}.win-{arch}".casefold()
+        elif match and family == "vc-redist-14" and arch in {None, match["arch"]}:
+            arch = match["arch"]
     elif vendor in {"node.js foundation", "node.js contributors", "openjs foundation"} and name == "node.js":
         family = "nodejs"
     elif vendor in {"wazuh", "wazuh, inc.", "wazuh inc."} and name == "wazuh agent":
@@ -77,4 +109,4 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
         family = "cpython"
     if not family:
         return None
-    return DiscoveryIdentity(family, evidence, architecture_identity(software.architecture), operating_system)
+    return DiscoveryIdentity(family, evidence, arch, operating_system, package)

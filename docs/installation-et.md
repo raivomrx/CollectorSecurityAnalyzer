@@ -1,4 +1,4 @@
-# CSA Lab paigaldamine
+# Collector Security Analyzer (CSA) paigaldamine
 
 ## Nõuded
 
@@ -35,7 +35,7 @@ vaja paigaldada.
 
 7. Käivita installer.
 8. Jäta vaikimisi per-user paigalduskataloog.
-9. Ava Start-menüüst **CSA Lab**.
+9. Ava Start-menüüst **Collector Security Analyzer (CSA)**.
 
 Artifact **CSA-Lab-Windows** on arendajatele mõeldud täielik build-pakett, mis
 sisaldab lisaks installerile lahtipakitud CSA Lab rakendust ja Collector

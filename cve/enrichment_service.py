@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from cve.cna_applicability import evaluate_cna_applicability
+from cve.discovery_snapshot import utc_date
 from cve.exceptions import CveScanCancelled
 from cve.enrichment_models import (
     ApplicabilityResolutionStatus,
@@ -75,8 +76,7 @@ class VulnerabilityEnrichmentService:
             dict.fromkeys(
                 assessment.cve.cve_id
                 for assessment in summary.assessments
-                if self.enrich_not_affected
-                or assessment.applicability in ENRICHED_STATUSES
+                if self._should_enrich(assessment)
             )
         )
         cves_total = len(ordered_eligible_ids)
@@ -90,7 +90,7 @@ class VulnerabilityEnrichmentService:
         for assessment in summary.assessments:
             if cancel_event is not None and cancel_event.is_set():
                 raise CveScanCancelled("CVE scan cancelled")
-            if not self.enrich_not_affected and assessment.applicability not in ENRICHED_STATUSES:
+            if not self._should_enrich(assessment):
                 continue
             cve_id = assessment.cve.cve_id
             eligible_ids.add(cve_id)
@@ -180,6 +180,10 @@ class VulnerabilityEnrichmentService:
             enrichment_coverage_percent=enrichment_coverage_percent,
         )
 
+    def _should_enrich(self, assessment):
+        return (assessment.reason_code != "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
+                and (self.enrich_not_affected or assessment.applicability in ENRICHED_STATUSES))
+
     def _load_enrichments(
         self,
         cve_id: str,
@@ -259,7 +263,7 @@ class VulnerabilityEnrichmentService:
             applicability_resolution=resolution,
             applicability_resolution_reason=resolution_reason,
             authoritative_sources=authoritative_sources,
-            merged_references=_dedupe_references(_nvd_references(assessment) + _source_references(source_enrichments)),
+            merged_references=_dedupe_references(_discovery_references(assessment) + _source_references(source_enrichments)),
             source_enrichments=source_enrichments,
             priority=priority,
             conflicts=conflicts,
@@ -357,6 +361,7 @@ def _detect_conflicts(
     """Detect source disagreements that require visibility."""
 
     conflicts: list[DataConflict] = []
+    source = _discovery_source(assessment.cve.source_identifier)
     if (
         assessment.applicability == ApplicabilityStatus.AFFECTED
         and cna_status == ApplicabilityStatus.NOT_AFFECTED
@@ -365,10 +370,10 @@ def _detect_conflicts(
             DataConflict(
                 conflict_type=ConflictType.AFFECTED_VERSION_DISAGREEMENT,
                 description=(
-                    "NVD marks the installed version affected but CNA affected "
+                    f"{source.value} marks the installed version affected but CNA affected "
                     "data does not."
                 ),
-                sources=[SourceType.NVD, SourceType.CNA],
+                sources=[source, SourceType.CNA],
                 requires_manual_review=True,
             )
         )
@@ -380,10 +385,10 @@ def _detect_conflicts(
             DataConflict(
                 conflict_type=ConflictType.AFFECTED_VERSION_DISAGREEMENT,
                 description=(
-                    "CNA marks the installed version affected but NVD "
+                    f"CNA marks the installed version affected but {source.value} "
                     "applicability does not."
                 ),
-                sources=[SourceType.NVD, SourceType.CNA],
+                sources=[source, SourceType.CNA],
                 requires_manual_review=True,
             )
         )
@@ -521,10 +526,21 @@ def _build_provenance(
     """Build provenance records for enriched fields."""
 
     now = retrieved_now()
-    records = [
-        ProvenanceRecord("nvd_applicability", assessment.applicability.value, SourceType.NVD, "NVD", now),
-        ProvenanceRecord("cvss_score", str(assessment.cve.cvss_score), SourceType.NVD, "NVD", now),
-    ]
+    records = []
+    if assessment.discovery_evidence:
+        for item in assessment.discovery_evidence:
+            provider = item["provider"]
+            source = _discovery_source(provider)
+            observed = utc_date(item.get("snapshotAt")) or now
+            records.append(ProvenanceRecord("applicability", item["state"], source, provider, observed))
+            score = item.get("cvss", {}).get("baseScore")
+            if score is not None:
+                records.append(ProvenanceRecord("cvss_score", str(score), source, provider, observed))
+    else:
+        records.extend([
+            ProvenanceRecord("nvd_applicability", assessment.applicability.value, SourceType.NVD, "NVD", now),
+            ProvenanceRecord("cvss_score", str(assessment.cve.cvss_score), SourceType.NVD, "NVD", now),
+        ])
     if kev:
         records.append(ProvenanceRecord("known_exploited", kev.cve_id, SourceType.CISA_KEV, "CISA KEV", now))
     if ssvc:
@@ -559,9 +575,17 @@ def _build_provenance(
     return records
 
 
-def _nvd_references(assessment: CveAssessment) -> list[ReferenceRecord]:
-    """Convert NVD references to ReferenceRecord values."""
+def _discovery_source(value):
+    return {"CVE_LIST_CNA": SourceType.CNA, "MSRC": SourceType.MSRC, "OSV": SourceType.OSV,
+            "GITHUB_ADVISORY": SourceType.GITHUB_ADVISORY, "NODEJS_VENDOR": SourceType.NODEJS_VENDOR}.get(value, SourceType.NVD)
 
+
+def _discovery_references(assessment: CveAssessment) -> list[ReferenceRecord]:
+    """Retain the source of each reference when records merge across providers."""
+
+    if assessment.discovery_evidence:
+        return [ReferenceRecord(url=url, title=None, tags=(), source=_discovery_source(item["provider"]))
+                for item in assessment.discovery_evidence for url in item.get("references", [])]
     return [
         ReferenceRecord(url=url, title=None, tags=(), source=SourceType.NVD)
         for url in assessment.cve.references
