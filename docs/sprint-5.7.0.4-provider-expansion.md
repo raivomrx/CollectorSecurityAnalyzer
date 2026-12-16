@@ -94,6 +94,16 @@ Unknown CVSS remains unknown. Antivirus attention counts each affected or
 unresolved endpoint once, with a specific action and a link to endpoint evidence.
 The accepted BitLocker card and executive layout are retained.
 
+The installer source commit passed all seven push-triggered GitHub Actions
+workflows, including 711 Python tests and 116 Pester tests on Windows. The
+Linux evidence job skipped seven platform-specific tests. Edge layout checks
+passed with 1, 2, 10 and 100 endpoints at 390, 540 and 1440 pixels. The
+verified packaged application accepted EXE, PowerShell and CMD evidence in an
+isolated standard-user test and returned signed receipts and an HTML report.
+Collection profile and privacy policy matched across all three transports.
+The persistent PowerShell execution policy was unchanged. [Installer build and
+provenance](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49751055041)
+
 Pilot acceptance uses two standard-user endpoints, one HOME and one LAB. Create a
 fresh assessment, use the direct EXE and PowerShell or CMD Quick Run, check both
 signed receipts and generate the unified report. Verify BitLocker, antivirus and

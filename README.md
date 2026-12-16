@@ -2,12 +2,12 @@
 
 ## Download Collector Security Analyzer (CSA) for Windows
 
-### Latest verified pilot installer: CSA Lab 5.7.0.3
+### Latest verified pilot installer, version 5.7.0.4
 
-**[Download CSA Lab 5.7.0.3 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49543344894/artifacts/16880708078)**
+**[Download the Windows 5.7.0.4 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49751055041/artifacts/16977055340)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49543344894),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49751055041),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open Collector Security Analyzer (CSA) and create a **new assessment** to obtain the updated Collector.
@@ -15,12 +15,12 @@
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Verified installer **5.7.0.3**, built **2026-12-15 14:48:16 Europe/Tallinn**
-from [source commit 69eb018](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/69eb018a8a1d3227c03ca9685014feb28ce3293c).
-SHA-256 of `CSA-Lab-Setup.exe`:
+Installer **5.7.0.4** was built on **2026-12-16 at 10:14:47 Europe/Tallinn**.
+It uses [source commit 6869401](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/686940165fb290b823d845c6056c73be2f5c18ee).
+The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-a1876387c52e3d9a7cb1b1a13f04f2fc8a9eaf6327127b8e3c552b46572df384
+e33b09d74be55c44dc87372179fac8e18a4f111681783f3076c6e240cf2d7fc8
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -40,6 +40,11 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [5.7.0.4 discovery and validation notes](docs/sprint-5.7.0.4-provider-expansion.md)
+cover MSRC, OSV, GitHub Advisory Database and the frozen LAB comparison.
+The [previous 5.7.0.3 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49543344894/artifacts/16880708078)
+is available for rollback while the Actions artifact is retained.
 
 The [5.7.0.3 reporting notes](docs/sprint-5.7.0.3-executive-summary.md) describe
 the simplified executive summary, vendor support evidence and CVE upgrade paths.
