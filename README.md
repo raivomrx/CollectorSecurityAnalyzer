@@ -2,12 +2,12 @@
 
 ## Download Collector Security Analyzer (CSA) for Windows
 
-### Latest verified pilot installer, version 5.7.0.5
+### Latest verified pilot installer, version 5.7.0.5.1
 
-**[Download the Windows 5.7.0.5 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49989777987/artifacts/17086307076)**
+**[Download the Windows 5.7.0.5.1 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50004286621/artifacts/17093255526)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49989777987),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50004286621),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open Collector Security Analyzer (CSA) and create a **new assessment** to obtain the updated Collector.
@@ -15,12 +15,12 @@
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Installer **5.7.0.5** was built on **2026-12-17 at 08:12:37 Europe/Tallinn**.
-It uses [source commit 361e71c](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/361e71c2257ecf7c7040a1e0fdc0886de09855bf).
+Installer **5.7.0.5.1** was built on **2026-12-17 at 09:51:57 Europe/Tallinn**.
+It uses [source commit abe3655](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/abe3655f86f1fe6b82ad983cdf35afd8e1be7570).
 The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-ed9f631b6f684c9dfc07276524949fb66ac72867fcddcaeeb496bdcd6367bb61
+9e0c5948cfe2d8267f4d2bb01c16712ec5a766017eb266b280dc537ac0e1faca
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -40,6 +40,11 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [5.7.0.5.1 report and Chrome validation notes](docs/sprint-5.7.0.5.1-report-and-chrome.md)
+cover compact software rows, remediation disclosures, Chrome platform scope and the frozen update comparison.
+The [previous 5.7.0.5 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/49989777987/artifacts/17086307076)
+is available for rollback while the Actions artifact is retained.
 
 The [5.7.0.5 provider and report validation notes](docs/sprint-5.7.0.5-provider-expansion.md)
 cover the ENISA, Dell and NVIDIA sources, .NET release evidence, consolidated reporting and the frozen LAB comparison.
