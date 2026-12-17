@@ -44,8 +44,8 @@ The authoritatively supplied 16 December LAB report archive passed the archived 
 | Remediation actions | 89 | 54 |
 | Actions by priority P1 / P2 / P3 | 8 / 6 / 75 | 17 / 29 / 8 |
 | Unsupported / lifecycle-assessed installations | 6 / 9 | 6 / 9 |
-| Self-contained re-rendered report, bytes | 6,165,727 | 5,211,089 |
-| First / repeat offline scan, seconds | 3.938 / 3.749 | 3.687 / 3.410 |
+| Self-contained re-rendered report, bytes | 6,165,727 | 5,227,132 |
+| First / repeat offline scan, seconds | 3.938 / 3.749 | 3.276 / 3.065 |
 
 The candidate retains all 628 previous relationships. MSRC establishes 51 of the previous review relationships as affected. ENISA adds evidence for two newly confirmed relationships and 16 review relationships. NVIDIA adds 68 driver relationships for verification. A separate set of unsupported ENISA version expressions was narrowed by recognizing explicit inclusive and release-major bounds before the final comparison. Evidence reports carry remaining unknown bounds or prerequisites as review. Raw endpoint evidence, logs, caches and replay reports were kept locally.
 

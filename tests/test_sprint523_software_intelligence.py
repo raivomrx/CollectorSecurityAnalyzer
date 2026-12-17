@@ -412,16 +412,16 @@ class SoftwareCoverageReportTests(unittest.TestCase):
         template = (
             ROOT / "csa_lab" / "templates" / "unified.html"
         ).read_text(encoding="utf-8")
+        software_template = (ROOT / "csa_lab" / "templates" / "software_security.html").read_text(encoding="utf-8")
         for label in (
             "Software vulnerability assessment scope",
             "Software products discovered",
             "Reliably identified",
             "Software not yet fully identified for vulnerability analysis",
-            "Source trust",
-            "cve.nvdUrl",
-            "installation.vendorAdvisoryUrls",
         ):
             self.assertIn(label, template)
+        for label in ("Source trust", "cve.nvdUrl", "cve.references"):
+            self.assertIn(label, software_template)
 
     def test_none_identified_requires_complete_cve_and_lifecycle_evaluation(self) -> None:
         """Unassessed products must never appear clean in the matrix."""

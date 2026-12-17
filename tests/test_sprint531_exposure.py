@@ -199,12 +199,13 @@ class ExposureHtmlTests(Sprint5TestCase):
     def test_generated_html_distinguishes_all_product_states(self):
         generator = build_exposure_fixture(self)
         html = generator.generate(self.assessment.assessment_id).read_text(encoding="utf-8")
-        table = html.split('id="software-matrix"', 1)[1].split('</table>', 1)[0]
+        table = html.split('id="software-matrix"', 1)[1].split('id="remediation"', 1)[0]
         rows = {
             unescape(name): unescape(status)
             for name, status in re.findall(
-                r'<td data-label="Software"><strong>(.*?)</strong>.*?<td data-label="CVE status">(.*?)</td>',
-                table,
+                r'<td data-label="Software">[^\n]*?class="disclosure-chevron" aria-hidden="true"></span>'
+                r'([^<]+)</button></td>\s*<td data-label="Installed version">.*?</td>\s*'
+                r'<td data-label="Endpoints">.*?</td>\s*<td data-label="CVE status">(.*?)</td>', table,
             )
         }
         self.assertEqual(rows, {
@@ -220,7 +221,7 @@ class ExposureHtmlTests(Sprint5TestCase):
     def test_single_endpoint_summary_uses_singular(self):
         generator = build_exposure_fixture(self, mixed=False)
         html = generator.generate(self.assessment.assessment_id).read_text(encoding="utf-8")
-        self.assertIn("9 software product/version entries across 1 endpoint</span>", html)
+        self.assertIn("9 software product/version entries across 1 endpoint</p>", html)
 
 
 if __name__ == "__main__":

@@ -450,6 +450,7 @@ class ReportStructureTests(unittest.TestCase):
         cls.template = (ROOT / "csa_lab" / "templates" / "unified.html").read_text(
             encoding="utf-8"
         )
+        cls.software_template = (ROOT / "csa_lab" / "templates" / "software_security.html").read_text(encoding="utf-8")
         cls.script = (ROOT / "csa_lab" / "templates" / "unified.js").read_text(
             encoding="utf-8"
         )
@@ -463,7 +464,8 @@ class ReportStructureTests(unittest.TestCase):
             "Affected endpoints",
             "Security Findings",
             "Control Results",
-            "Vulnerability Exposure (CVE)",
+            "Software Security",
+            "Remediation Plan",
             "Assessment Limitations",
             "Framework &amp; Compliance Impact",
             "Collected System Information",
@@ -475,8 +477,8 @@ class ReportStructureTests(unittest.TestCase):
 
     def test_copy_markdown_and_filters_are_offline(self) -> None:
         self.assertIn("remediationMarkdown", self.script)
-        self.assertIn("vulnerability-filter", self.template)
-        self.assertIn("matrix-filter", self.template)
+        self.assertIn("matrix-filter", self.software_template)
+        self.assertIn("software-search", self.software_template)
         self.assertNotIn("<script src=", self.template)
         self.assertNotIn("<link ", self.template)
         self.assertNotIn("@import", self.style)
@@ -566,7 +568,7 @@ class ReportStructureTests(unittest.TestCase):
         self.assertIn('event.key === "Escape"', self.script)
 
     def test_collapsible_section_navigation_contract_is_present(self) -> None:
-        self.assertEqual(self.template.count("collapsible-section"), 15)
+        self.assertEqual(self.template.count("collapsible-section"), 14)
         self.assertIn('id="expand-all"', self.template)
         self.assertIn('id="collapse-all"', self.template)
         self.assertIn('aria-expanded="true"', self.template)

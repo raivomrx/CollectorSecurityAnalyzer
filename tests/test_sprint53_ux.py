@@ -145,6 +145,7 @@ class Sprint53UxTests(unittest.TestCase):
         html = (ROOT / "csa_lab" / "templates" / "unified.html").read_text(
             encoding="utf-8"
         )
+        software = (ROOT / "csa_lab" / "templates" / "software_security.html").read_text(encoding="utf-8")
         script = (ROOT / "csa_lab" / "templates" / "unified.js").read_text(
             encoding="utf-8"
         )
@@ -152,11 +153,11 @@ class Sprint53UxTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn('id="theme-select"', html)
-        self.assertIn('class="expanded-cve-details searchable hidden"', html)
-        self.assertIn('<td colspan="7">', html)
-        self.assertIn("<h4>Recommended action</h4>", html)
-        self.assertIn("<h4>Verification</h4>", html)
-        self.assertIn("responsive-cards", html)
+        self.assertIn('class="expanded-cve-details hidden" data-cve-detail-row', software)
+        self.assertIn('<td colspan="8">', software)
+        self.assertIn("<th>Recommended action</th>", software)
+        self.assertIn("<th>Verification</th>", html)
+        self.assertIn("responsive-cards", software)
         self.assertIn("Software outside vendor support", html)
         self.assertNotIn("Unsupported software", html)
         self.assertIn("width: min(96vw, 1680px)", style)

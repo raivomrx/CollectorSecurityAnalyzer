@@ -2441,6 +2441,7 @@ def _software_security_overview(endpoints, exposure, plan, findings):
                 "cves": details.get("cves", []), "detected": details.get("detected", 0),
                 "highestCvss": details.get("highestCvss"), "highestSeverity": details.get("highestSeverity", "UNKNOWN"),
                 "knownExploited": details.get("knownExploited", 0), "confirmed": details.get("confirmed", 0),
+                "possible": details.get("possible", 0),
                 "review": details.get("reviewRelationships", 0), "affectedEndpointLinks": details.get("endpointLinks", []),
                 "remote": "remote" in product.casefold() or product.casefold() in {"anydesk", "teamviewer", "screenconnect"},
                 "anchorId": "software-security-" + sha256_value(identity).split(":", 1)[1][:16],
@@ -2465,6 +2466,11 @@ def _software_security_overview(endpoints, exposure, plan, findings):
         row["different"] = len(row["endpoints"]) != len(endpoints) or versions_by_family[identity[:2]] > 1
         row["unsupported"] = "OUT_OF_SUPPORT" in row["lifecycle"]
         row["lifecycle"] = sorted({labels.get(state, "Lifecycle not evaluated") for state in row["lifecycle"]})
+        row["cveStatus"] = _software_cve_status({
+            "cveEvaluationStates": {state if state in {"PARTIAL", "COMPLETED"} else "NOT_EVALUATED"
+                                    for state in row["coverage"]},
+            "confirmedCves": row["confirmed"], "possibleCves": row["possible"],
+        })
         row["coverage"] = sorted(row["coverage"])
         row["installations"] = sorted(row["installations"].values(), key=lambda item: (item["endpoint"], item["anchor"]))
         row["actions"] = [{"anchor": action["anchorId"], "label": {"CVE_UPDATE": "Update or mitigate",
@@ -2472,6 +2478,9 @@ def _software_security_overview(endpoints, exposure, plan, findings):
                           for action in row["actions"].values()]
         for cve in row["cves"]:
             cve["references"] = sorted({url for installation in cve["installations"] for url in installation["vendorAdvisoryUrls"]})
+            cve["hasNvdEvidence"] = any(not installation["discoveryEvidence"] or any(
+                source.get("provider") == "NVD" for source in installation["discoveryEvidence"]
+            ) for installation in cve["installations"])
         rows.append(row)
     return sorted(rows, key=lambda row: (not row["detected"], not row["unsupported"], row["software"].casefold(), row["version"]))
 
