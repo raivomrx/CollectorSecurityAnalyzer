@@ -40,7 +40,9 @@ def os_identity(value: str | None) -> tuple[str, str | None] | None:
         return "linux", None
     if re.fullmatch(r"(?:apple )?(?:macos|mac os x|os x)(?: [a-z0-9. ]+)?", text):
         return "macos", None
-    if text in {"android", "ios", "freebsd"}:
+    if text == "chrome os":
+        return "chromeos", None
+    if text in {"android", "ios", "freebsd", "chromeos"}:
         return text, None
     return None
 

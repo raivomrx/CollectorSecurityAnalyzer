@@ -21,7 +21,7 @@
       <td data-label="Highest severity">{% if item.detected %}<span class="severity severity-{{ item.highestSeverity|lower }}">{{ item.highestSeverity }}</span>{% if item.highestCvss is not none %} <span>CVSS {{ item.highestCvss }}</span>{% endif %}{% else %}&mdash;{% endif %}</td>
       <td data-label="CISA KEV">{% if item.knownExploited %}{{ item.knownExploited }}{% else %}&mdash;{% endif %}</td>
       <td data-label="Vendor support">{{ item.lifecycle|join(", ") }}</td>
-      <td data-label="Recommended action">{% for action in item.actions %}<a href="#{{ action.anchor }}">{{ action.label }}</a>{% if not loop.last %}<br>{% endif %}{% else %}{% if item.coverage != ['COMPLETED'] %}Complete assessment{% else %}&mdash;{% endif %}{% endfor %}</td>
+      <td data-label="Recommended action">{% if item.actions|length == 1 %}<a href="#{{ item.actions[0].anchor }}">{{ item.actions[0].label }}</a>{% elif item.actions %}<details class="compact-disclosure"><summary>View {{ item.actions|length }} actions</summary><ul class="software-actions">{% for action in item.actions %}<li><a href="#{{ action.anchor }}">{{ action.label }}</a></li>{% endfor %}</ul></details>{% elif item.coverage != ['COMPLETED'] %}Complete assessment{% else %}&mdash;{% endif %}</td>
     </tr>
     <tr id="{{ detail_id }}" class="expanded-cve-details hidden" data-cve-detail-row><td colspan="8">
       <details class="installation-comparison"><summary>Installations and assessment status</summary>

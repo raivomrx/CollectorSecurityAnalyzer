@@ -23,6 +23,9 @@ OS_VERSION_KEYS = ("OSVersion", "OperatingSystemVersion", "operatingSystem.versi
 START = ("versionStartIncluding", "versionStartExcluding")
 END = ("versionEndIncluding", "versionEndExcluding")
 TEAMS_CLASSIC_VERSION = re.compile(r"1\.[0-9]{1,3}\.0{1,2}\.[0-9]{1,8}")
+CHROME_PLATFORM = re.compile(r"\bin Google Chrome (?:on|for) (Linux|Windows|macOS|Mac|Android|iOS|ChromeOS) (?:prior to|before)\b", re.I)
+CHROME_LINUX_TOOLKIT = re.compile(r"\bin Linux Toolkit Theming in Google Chrome prior to\b", re.I)
+CHROME_RELEASE_REFERENCE = re.compile(r"https://chromereleases\.googleblog\.com/20[0-9]{2}/[0-9]{2}/[^?#]+\.html(?:[?#].*)?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +66,36 @@ def evaluate_applicability_result(
     ])
     if result.status == ApplicabilityStatus.AFFECTED and not result.has_vulnerable_match:
         return _unknown("APPLICABILITY_INCOMPLETE", "CVE configuration contains no confirmed vulnerable software criteria", result.matched_criteria)
+    if result.status != ApplicabilityStatus.NOT_AFFECTED and (platform := _chrome_cna_platform(software, identity, cve)):
+        observed = read_environment(environment_data, OS_KEYS)
+        matches = platform_matches(platform, observed, exact_product=True)
+        if matches is False:
+            return EvaluationResult(ApplicabilityStatus.NOT_AFFECTED,
+                f"The Chrome CNA scopes this advisory to {platform}, which the collected OS excludes",
+                90, result.matched_criteria, reason_code="PLATFORM_MISMATCH_CONFIRMED")
+        if matches is None:
+            return replace(_unknown("PLATFORM_UNKNOWN", f"The Chrome CNA requires {platform} platform evidence",
+                                    result.matched_criteria), has_vulnerable_match=result.has_vulnerable_match)
+        if result.status == ApplicabilityStatus.AFFECTED:
+            return replace(result, reason=f"{result.reason}. The Chrome CNA platform requirement ({platform}) matches")
     return result
+
+
+def _chrome_cna_platform(software: SoftwareProduct, identity: ParsedCpe23, cve: CveRecord) -> str | None:
+    """Narrow a Chrome CPE result using an explicit scope in Google's advisory.
+
+    Google identifies Linux Toolkit Theming as a Linux component. Other component
+    labels carry no inferred platform. NVD still supplies the version bounds.
+    """
+    if ((identity.part, identity.vendor, identity.product) != ("a", "google", "chrome")
+            or software.product.casefold() != "google chrome"
+            or software.vendor.casefold() not in {"google", "google llc", "google inc.", "google inc"}
+            or str(cve.source_identifier or "").casefold() != "chrome-cve-admin@google.com"
+            or not any(CHROME_RELEASE_REFERENCE.fullmatch(url) for url in cve.references)):
+        return None
+    if match := CHROME_PLATFORM.search(cve.description):
+        return "macOS" if match[1].casefold() == "mac" else match[1]
+    return "Linux" if CHROME_LINUX_TOOLKIT.search(cve.description) else None
 
 
 def _evaluate_node(

@@ -45,7 +45,7 @@ jobs:
       - name: Verify report clarity, counting units and source limitations
         run: python -W error::ResourceWarning -m unittest tests.test_report_clarity tests.test_architect_correction -v
       - name: Verify independent provider discovery and executive report refinement
-        run: python -W error::ResourceWarning -m unittest tests.test_advisory_discovery tests.test_product_discovery tests.test_executive_simplification tests.test_sprint5705 -v
+        run: python -W error::ResourceWarning -m unittest tests.test_advisory_discovery tests.test_product_discovery tests.test_executive_simplification tests.test_sprint5705 tests.test_sprint57051 -v
       - name: Verify trust, immutable staging and safe portal diagnostics
         run: python -W error::ResourceWarning -m unittest tests.test_trusted_distribution -v
       - name: Generate synthetic report clarity acceptance artifact
@@ -60,6 +60,14 @@ jobs:
         run: python scripts/Generate-SemanticsReport.py --software-exposure --output test-artifacts/CSA-Sprint-5.3.1-Software-Exposure.html
       - name: Generate inspectable single-endpoint report
         run: python scripts/Generate-SyntheticUnifiedReport.py --output test-artifacts/CSA-Unified-Assessment-Report.html
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Measure software and remediation tables in Edge
+        shell: pwsh
+        run: |
+          python scripts/Generate-SyntheticUnifiedReport.py --endpoints 2 --search-fixtures --output test-artifacts/CSA-Unified-2-Endpoint-Table-Report.html
+          node tests/fixtures/report_table_edge.mjs test-artifacts/CSA-Unified-2-Endpoint-Table-Report.html "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
       - name: Generate 100-endpoint search performance report
         run: >-
           python scripts/Generate-SyntheticUnifiedReport.py

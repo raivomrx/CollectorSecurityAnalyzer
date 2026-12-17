@@ -1,0 +1,129 @@
+// Measure an offline report in an isolated Edge profile. Emit aggregate layout data only.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const [report, browserPath, mode] = process.argv.slice(2);
+const profile = await mkdtemp(join(tmpdir(), 'csa-report-edge-'));
+const browser = spawn(browserPath, [
+    '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank',
+], { windowsHide: true, stdio: 'ignore' });
+let socket;
+try {
+    let port;
+    for (let attempt = 0; attempt < 120 && !port; attempt += 1) {
+        try { [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/); }
+        catch { await delay(100); }
+    }
+    assert.match(port ?? '', /^\d+$/, 'Edge did not start');
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    socket = new WebSocket(targets.find(target => target.type === 'page').webSocketDebuggerUrl);
+    const pending = new Map();
+    socket.addEventListener('message', event => {
+        const reply = JSON.parse(event.data);
+        pending.get(reply.id)?.(reply);
+        pending.delete(reply.id);
+    });
+    await new Promise((ready, fail) => {
+        socket.addEventListener('open', ready, { once: true });
+        socket.addEventListener('error', fail, { once: true });
+    });
+    let id = 0;
+    async function call(method, params = {}) {
+        const key = ++id;
+        const reply = await Promise.race([new Promise(ready => {
+            pending.set(key, ready);
+            socket.send(JSON.stringify({ id: key, method, params }));
+        }), delay(15_000, null, { ref: false })]);
+        assert.ok(reply && !reply.error, `Edge command failed: ${method}`);
+        return reply.result;
+    }
+    async function evaluate(expression) {
+        const reply = await call('Runtime.evaluate', { expression, returnByValue: true });
+        assert.ok(!reply.exceptionDetails, 'Report DOM evaluation failed');
+        return reply.result.value;
+    }
+    await call('Page.enable');
+    const url = pathToFileURL(resolve(report)).href;
+    const navigation = await call('Page.navigate', { url });
+    assert.ok(!navigation.errorText, 'Report did not open');
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+        if (await evaluate("!!window.CSAReportSearch && document.readyState === 'complete'")) break;
+        await delay(100);
+    }
+    const measurements = [];
+    for (const width of [1280, 1440, 1920, 390]) {
+        await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const result = await evaluate(`(() => {
+            const table = document.querySelector('.software-overview > table');
+            const rows = [...table.querySelectorAll('[data-matrix-row]')];
+            const concealed = [...table.querySelectorAll('[data-cve-detail-row]')];
+            const heights = rows.map(row => Math.round(row.getBoundingClientRect().height)).sort((a, b) => a - b);
+            const columns = [...rows[0].cells].map(cell => Math.round(cell.getBoundingClientRect().width));
+            return { width: innerWidth, rows: rows.length, min: heights[0], median: heights[Math.floor(heights.length / 2)],
+                p95: heights[Math.floor(heights.length * 0.95)], max: heights.at(-1), over50: heights.filter(height => height > 50).length,
+                columns, zeroHidden: concealed.every(row => row.getBoundingClientRect().height === 0) };
+        })()`);
+        measurements.push(result);
+        if (mode !== '--measure-only' && width > 768) {
+            assert.ok(result.median >= 40 && result.median <= 50, JSON.stringify(result));
+            assert.ok(result.columns.every(column => column > 40), JSON.stringify(result));
+        }
+        assert.ok(result.zeroHidden, 'Collapsed CVE rows occupy layout space');
+    }
+    console.log(JSON.stringify({ measurements }));
+    if (mode !== '--measure-only') {
+        await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const behavior = await evaluate(`(() => {
+            const table = document.querySelector('.software-overview > table');
+            const rows = [...table.querySelectorAll('[data-matrix-row]')];
+            const row = rows.find(row => row.dataset.vulnerable === '1');
+            const control = row.querySelector('[data-cve-expand]');
+            const detail = document.getElementById(control.getAttribute('aria-controls'));
+            const heights = rows.map(item => item.getBoundingClientRect().height);
+            control.click();
+            const expanded = control.getAttribute('aria-expanded') === 'true' && detail.getBoundingClientRect().height > 0;
+            const independent = rows.every((item, index) => item.getBoundingClientRect().height === heights[index]);
+            const heading = table.tHead.rows[0].cells[0];
+            heading.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            const sorting = heading.getAttribute('aria-sort') === 'ascending' && rows.every(item => item.nextElementSibling.id === item.dataset.detailId);
+            const search = document.getElementById('software-search');
+            const id = detail.querySelector('.cve-detail h4 a').textContent.trim();
+            search.value = id;
+            search.dispatchEvent(new Event('input'));
+            const searching = !row.classList.contains('hidden') && rows.some(item => item.classList.contains('hidden'));
+            const filter = document.querySelector('[data-matrix-filter="vulnerable"]');
+            search.value = '';
+            filter.click();
+            const filtering = filter.getAttribute('aria-pressed') === 'true' && rows.every(item =>
+                item.classList.contains('hidden') === (item.dataset.vulnerable !== '1'));
+            const links = [...table.querySelectorAll('a[href^="#action-"]')];
+            const references = links.length > 0 && links.every(link => document.getElementById(link.hash.slice(1)));
+            const disclosure = document.querySelector('#remediation .related-identifiers');
+            const summary = disclosure.querySelector('summary');
+            const wasClosed = !disclosure.open;
+            summary.click();
+            const identifiers = wasClosed && disclosure.open && /^View \\d+ related identifiers$/.test(summary.textContent.trim()) &&
+                parseFloat(getComputedStyle(summary).paddingTop) === 0 && parseFloat(getComputedStyle(disclosure).borderTopWidth) === 0;
+            const weights = [document.body, row.cells[1], heading, document.querySelector('#cve h2'),
+                document.querySelector('#executive .metric strong')].map(element => getComputedStyle(element).fontWeight);
+            window.dispatchEvent(new Event('beforeprint'));
+            const printing = rows.every(item => !item.classList.contains('hidden') && !item.nextElementSibling.classList.contains('hidden'));
+            window.dispatchEvent(new Event('afterprint'));
+            return { expanded, independent, sorting, searching, filtering, references, identifiers, printing, weights };
+        })()`);
+        const { weights, ...checks } = behavior;
+        assert.deepEqual(weights, ['400', '400', '500', '600', '700']);
+        assert.ok(Object.values(checks).every(Boolean), JSON.stringify(checks));
+        console.log(JSON.stringify(behavior));
+    }
+    await call('Browser.close').catch(() => {});
+} finally {
+    socket?.close();
+    if (browser.exitCode === null) browser.kill();
+}

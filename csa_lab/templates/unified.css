@@ -305,12 +305,11 @@ h3 { font-size: 18px; }
 .finding[data-severity="medium"] { border-left-color: var(--medium); }
 table { width: 100%; border-collapse: collapse; background: var(--surface); }
 th, td { border-bottom: 1px solid var(--border); padding: 10px 12px; text-align: left; vertical-align: top; overflow-wrap: normal; word-break: normal; }
-th { background: var(--surface-muted); font-weight: 600; }
+th { background: var(--surface-muted); font-weight: 500; }
 .table-scroll { overflow-x: auto; }
 .endpoint-overview { min-width: 1180px; font-size: 12px; }
 .endpoint-overview th:first-child, .endpoint-overview td:first-child { min-width: 150px; white-space: nowrap; }
 .endpoint-overview th:nth-child(2), .endpoint-overview td:nth-child(2) { min-width: 145px; }
-.vulnerability-table { min-width: 980px; }
 .vulnerability-summary-row td { vertical-align: middle; }
 .cve-expand { min-height: 0; padding: 2px 4px; border: 0; background: transparent; color: var(--accent); font-weight: 400; text-align: left; }
 .disclosure-chevron { display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; }
@@ -325,6 +324,9 @@ th { background: var(--surface-muted); font-weight: 600; }
 .cve-links { display: flex; gap: 12px; flex-wrap: wrap; }
 details { border: 1px solid var(--border); background: var(--surface); margin: 10px 0; }
 summary { cursor: pointer; padding: 12px 14px; font-weight: 600; }
+.compact-disclosure { border: 0; background: transparent; margin: 0; }
+.compact-disclosure > summary { padding: 0; color: var(--accent); text-decoration: underline; font-weight: 400; }
+.compact-disclosure > :not(summary) { margin-top: 4px; }
 details.collapsible-section {
   margin: 0;
   padding: 0;
@@ -389,13 +391,19 @@ dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: break-word; }
 .control-strip { display: flex; flex-wrap: wrap; gap: 8px; }
 .control-strip span { border: 1px solid var(--border); padding: 7px 9px; background: var(--surface-muted); }
 .software-overview { width: 100%; }
-.software-matrix { table-layout: fixed; }
+.software-matrix { table-layout: fixed; font-size: 13px; line-height: 1.35; }
 .software-matrix th:nth-child(1) { width: 22%; }
-.software-matrix th:nth-child(2) { width: 15%; }
-.software-matrix th:nth-child(3) { width: 21%; }
-.software-matrix th:nth-child(4) { width: 15%; }
-.software-matrix th:nth-child(5) { width: 14%; }
-.software-matrix th:nth-child(6) { width: 13%; }
+.software-matrix th:nth-child(2) { width: 12%; }
+.software-matrix th:nth-child(3) { width: 11%; }
+.software-matrix th:nth-child(4) { width: 16%; }
+.software-matrix th:nth-child(5) { width: 11%; }
+.software-matrix th:nth-child(6) { width: 6%; }
+.software-matrix th:nth-child(7) { width: 10%; }
+.software-matrix th:nth-child(8) { width: 12%; }
+.software-matrix > thead > tr > th, .software-matrix > tbody > .vulnerability-summary-row > td { padding: 5px 8px; }
+.vulnerability-summary-row { height: 42px; }
+.vulnerability-summary-row .severity { font-weight: 400; padding: 1px 5px; }
+.software-actions { padding-left: 1em; margin-bottom: 0; }
 .software-matrix td { overflow-wrap: break-word; }
 .sticky-column { position: sticky; left: 0; z-index: 2; background: var(--surface-muted); min-width: 190px; }
 .software-matrix td.sticky-column { background: var(--surface); font-weight: 600; }
@@ -457,6 +465,9 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .responsive-cards tr { margin: 10px 0; padding: 14px; border: 1px solid var(--border); background: var(--surface); }
   .responsive-cards td { display: grid; grid-template-columns: minmax(110px, 38%) 1fr; gap: 10px; padding: 7px 0; border: 0; }
   .responsive-cards td::before { content: attr(data-label); color: var(--muted); font-weight: 600; }
+  .responsive-cards .vulnerability-summary-row { height: auto; }
+  .software-matrix > tbody > .expanded-cve-details > td { display: block; }
+  .software-matrix > tbody > .expanded-cve-details > td::before { content: none; }
   .vulnerability-guidance { grid-template-columns: 1fr; }
   .cve-detail-grid { grid-template-columns: 1fr; }
 }
@@ -492,8 +503,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   a { color: black; text-decoration: none; }
 }
 
-body, td { font-weight: 400; }
-h1, h2, .metric strong { font-weight: 700; }
-h3, h4, strong, b { font-weight: 600; }
-.remediation-table td strong { font-weight: 600; }
+body, td, td strong, td b { font-weight: 400; }
+h1, h2, h3, h4, strong, b { font-weight: 600; }
+.metric strong { font-weight: 700; }
 .software-overview td, .advisory-links { overflow-wrap: anywhere; }

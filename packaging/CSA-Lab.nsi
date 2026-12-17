@@ -2,7 +2,8 @@ Unicode True
 !include "MUI2.nsh"
 
 !define PRODUCT_NAME "Collector Security Analyzer (CSA)"
-!define PRODUCT_VERSION "5.7.0.5"
+!define PRODUCT_VERSION "5.7.0.5.1"
+!define WINDOWS_FILE_VERSION "5.7.0.501"
 !define PRODUCT_PUBLISHER "Collector Security Analyzer (CSA)"
 !define PRODUCT_EXE "CSA-Lab.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CSA Lab"
@@ -28,7 +29,7 @@ ShowUninstDetails show
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 ; Windows fixed version information needs four numeric fields.
-VIProductVersion "${PRODUCT_VERSION}"
+VIProductVersion "${WINDOWS_FILE_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${PRODUCT_VERSION}"

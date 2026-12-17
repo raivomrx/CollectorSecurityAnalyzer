@@ -19,7 +19,7 @@ import time
 import zipfile
 
 from csa_console.canonical import sha256_bytes, sha256_file
-from csa_console.collector_package import COLLECTOR_VERSION
+from csa_console.collector_package import COLLECTOR_VERSION, COLLECTOR_WINDOWS_FILE_VERSION
 from csa_console.distribution import DistributionDenied
 from csa_console.file_security import restrict_directory
 from csa_console.network import source_is_allowed
@@ -248,8 +248,9 @@ class SimpleDelivery:
             pins = {"Payload": hashlib.sha256(payload).hexdigest(), "Executable": result["exeSha256"][7:],
                     "Approval": result["approvalSha256"][7:]}
             (work/"Pins.cs").write_text('[assembly:System.Reflection.AssemblyTitle("CSA Collector")]'+
-                '[assembly:System.Reflection.AssemblyFileVersion("'+COLLECTOR_VERSION+'")]' +
-                '[assembly:System.Reflection.AssemblyVersion("'+COLLECTOR_VERSION+'")]' +
+                f'[assembly:System.Reflection.AssemblyFileVersion("{COLLECTOR_WINDOWS_FILE_VERSION}")]' +
+                f'[assembly:System.Reflection.AssemblyVersion("{COLLECTOR_WINDOWS_FILE_VERSION}")]' +
+                f'[assembly:System.Reflection.AssemblyInformationalVersion("{COLLECTOR_VERSION}")]' +
                 "namespace CSA.Collector { internal static class BoundPins {"+
                 "".join('internal const string '+key+'="'+value+'";' for key,value in pins.items())+"}}", "ascii")
             compiler = Path(os.environ["SystemRoot"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
