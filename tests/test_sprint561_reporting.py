@@ -238,7 +238,7 @@ class ReportSemanticsTests(Sprint5TestCase):
         self.assertEqual(other_update["kind"], "CVE_UPDATE")
         self.assertNotIn("2.1", other_update["action"])
         review = by_cve[("CVE-2026-0003",)]
-        self.assertEqual((review["kind"], review["priority"]), ("CVE_REVIEW", "P3"))
+        self.assertEqual((review["kind"], review["priority"]), ("CVE_REVIEW", "P1"))
         self.assertTrue(all(len(row["affectedEndpoints"]) == 2 for row in rows))
         self.assertNotIn("CVE-001", str(model["remediationPlan"]))
         self.assertNotIn("known vulnerability assessment", str(model["priorityFindings"]).lower())
@@ -255,7 +255,7 @@ class ReportSemanticsTests(Sprint5TestCase):
         self.assertIn("1 distinct observed Collector administrator account across 2 affected endpoints", html)
         self.assertIn("DEMO\\admin õäöü", html)
         self.assertIn("Other processes and sessions were not evaluated", html)
-        for left, right in (("priority", "systemic"), ("systemic", "remediation"), ("remediation", "cve")):
+        for left, right in (("priority", "systemic"), ("systemic", "cve"), ("remediation", "endpoints")):
             section = html.split('id="' + left + '"', 1)[1].split('id="' + right + '"', 1)[0]
             self.assertNotIn("CVE-001", section)
             self.assertNotIn("known vulnerability assessment", section.lower())

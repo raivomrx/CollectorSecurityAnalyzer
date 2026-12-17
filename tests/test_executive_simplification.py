@@ -109,7 +109,7 @@ class ExecutiveSimplificationTests(unittest.TestCase):
         self.assertEqual({row["anchor"]: row["cveIds"] for row in together["installationCves"]},
                          {"A-1.1": ["CVE-2099-4001"], "B-1.2": ["CVE-2099-4002"]})
         review, = [row for row in rows if row["kind"] == "CVE_REVIEW"]
-        self.assertEqual((review["priority"], review["affectedEndpoints"]), ("P3", ["D"]))
+        self.assertEqual((review["priority"], review["affectedEndpoints"]), ("P1", ["D"]))
         self.assertTrue(any(row["kind"] == "LIFECYCLE" for row in rows))
         self.assertFalse(any("javascript:" in source for row in rows for source in row["sources"]))
 

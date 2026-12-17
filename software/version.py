@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from software.models import ParsedVersion
+from software.dotnet_releases import SDK_TITLE, sdk_band
 from software.package_identity import DOTNET_TITLE, dotnet_package_identity
 
 _VERSION_PART_RE = re.compile(r"\d+")
@@ -38,6 +39,11 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
 
     if not version:
         return VersionEvidence(version, None, "numeric", "DISPLAY_VERSION", "VERSION_UNAVAILABLE")
+    if title := SDK_TITLE.fullmatch(product):
+        release = title["release"]
+        if vendor.casefold() in {"microsoft", "microsoft corporation"} and sdk_band(release) and version in {release, release + ".0"}:
+            return VersionEvidence(version, release, "dotnet-release", "DOTNET_SDK_DISPLAY_VERSION")
+        return VersionEvidence(version, None, "dotnet-release", "DOTNET_SDK_DISPLAY_VERSION", "VERSION_SOURCE_CONFLICT")
     if title := DOTNET_TITLE.fullmatch(product):
         release = title["release"]
         if vendor.casefold() not in {"microsoft", "microsoft corporation"}:

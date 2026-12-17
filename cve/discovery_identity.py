@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import re
 
 from cve.environment import architecture_identity, os_identity
+from cve.vendor_identity import registration_family
+from software.dotnet_releases import SDK_TITLE
 from software.models import SoftwareProduct
 from software.package_identity import DOTNET_TITLE
 from software.version import VersionEvidence, installed_version_evidence
@@ -38,7 +40,7 @@ NUGET_RUNTIME_PACKAGES = {
 _ASPNET = re.compile(r"microsoft asp\.net core (?P<release>[0-9]+\.[0-9]+\.[0-9]+) - shared framework \((?P<arch>x64|x86|arm64)\)", re.I)
 _VC_REDIST = re.compile(r"microsoft visual c\+\+ (?P<years>20[0-9]{2}(?:-20[0-9]{2})?) redistributable \((?P<arch>x86|x64|arm64)\)(?: - [0-9.]+)?", re.I)
 _VC_UNIFIED = frozenset({"2015", "2017", "2019", "2022", "2015-2019", "2015-2022", "2015-2026"})
-MSRC_FAMILIES = frozenset({"vscode", "vscode-insiders", "edge", "webview2", "onedrive", "vc-redist-14", *_DOTNET_PACKAGES})
+MSRC_FAMILIES = frozenset({"vscode", "vscode-insiders", "edge", "webview2", "onedrive", "vc-redist-14", "dotnet-sdk", *_DOTNET_PACKAGES})
 _CNA_FAMILIES = {
     ("microsoft", "microsoft", "visual studio code"): "vscode",
     ("microsoft", "microsoft", "visual studio code - insiders"): "vscode-insiders",
@@ -90,6 +92,8 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
                 family = "dotnet-runtime" if runtime == ".net runtime" else "dotnet-desktop"
         elif match := _ASPNET.fullmatch(name):
             family = "dotnet-aspnet"
+        elif match := SDK_TITLE.fullmatch(name):
+            family = "dotnet-sdk"
         elif (match := _VC_REDIST.fullmatch(name)) and match["years"] in _VC_UNIFIED:
             family = "vc-redist-14"
         if match and family in _DOTNET_PACKAGES:
@@ -107,6 +111,8 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
         name,
     ):
         family = "cpython"
+    if not family:
+        family = registration_family(vendor, name, software.version)
     if not family:
         return None
     return DiscoveryIdentity(family, evidence, arch, operating_system, package)

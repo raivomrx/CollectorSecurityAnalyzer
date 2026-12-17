@@ -17,6 +17,8 @@ SNAPSHOT_DIRECTORY = Path(__file__).resolve().parents[1] / "software" / "vulnera
 SOURCE_FILES = {
     "CVE_LIST_CNA": "cve-list.json.gz", "NODEJS_VENDOR": "node-core.json.gz",
     "MSRC": "msrc.json.gz", "OSV": "osv-nuget.json.gz", "GITHUB_ADVISORY": "github-advisory.json.gz",
+    "ENISA_EUVD": "enisa-euvd.json.gz", "DELL_DSA": "dell-dsa.json.gz",
+    "NVIDIA_BULLETINS": "nvidia-bulletins.json.gz", "CVEDETAILS": "cvedetails.json.gz",
 }
 
 
@@ -62,9 +64,11 @@ def load_snapshot(path, provider):
         raise ValueError("Invalid advisory archive digest")
     rows = document.get("products")
     rejected = document.get("rejected", [])
+    scope = document.get("datasetScope", {})
     if (not isinstance(rows, dict) or len(rows) > 50
             or any(not isinstance(value, list) or not all(isinstance(item, dict) for item in value)
                    for value in rows.values())
+            or not isinstance(scope, dict)
             or not isinstance(rejected, list) or not all(isinstance(value, str) and CVE_ID.fullmatch(value) for value in rejected)):
         raise ValueError("Malformed product index")
     return document, hashlib.sha256(compressed).hexdigest()

@@ -301,16 +301,19 @@
 
   const details = Array.from(document.querySelectorAll("details"));
   const cveDetailRows = Array.from(document.querySelectorAll("[data-cve-detail-row]"));
+  const softwareRows = Array.from(document.querySelectorAll("[data-matrix-row]"));
   let previousState = [];
   let previousCveState = [];
+  let previousSoftwareState = [];
   window.addEventListener("beforeprint", () => {
     previousState = details.map((item) => item.open);
     previousCveState = cveDetailRows.map((item) => item.classList.contains("hidden"));
+    previousSoftwareState = softwareRows.map((item) => item.classList.contains("hidden"));
     details.forEach((item) => {
       item.open = true;
       item.classList.add("print-open");
     });
-    cveDetailRows.forEach((item) => item.classList.remove("hidden"));
+    [...softwareRows, ...cveDetailRows].forEach((item) => item.classList.remove("hidden"));
   });
   window.addEventListener("afterprint", () => {
     details.forEach((item, index) => {
@@ -318,6 +321,7 @@
       item.classList.remove("print-open");
     });
     cveDetailRows.forEach((item, index) => item.classList.toggle("hidden", previousCveState[index]));
+    softwareRows.forEach((item, index) => item.classList.toggle("hidden", previousSoftwareState[index]));
   });
   document.getElementById("print-report").addEventListener("click", () => window.print());
 
@@ -329,18 +333,27 @@
         const body = table.querySelector(":scope > tbody");
         if (!body) return;
         const ascending = heading.dataset.direction !== "asc";
-        const rows = Array.from(body.rows);
+        const rows = Array.from(body.rows).filter((row) => !row.hasAttribute("data-cve-detail-row"));
         rows.sort((left, right) => {
           const a = (left.cells[column]?.textContent || "").trim();
           const b = (right.cells[column]?.textContent || "").trim();
           return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }) * (ascending ? 1 : -1);
         });
-        rows.forEach((row) => body.append(row));
+        rows.forEach((row) => {
+          body.append(row);
+          const detail = row.dataset.detailId && document.getElementById(row.dataset.detailId);
+          if (detail) body.append(detail);
+        });
+        table.querySelectorAll(":scope > thead th[aria-sort]").forEach((item) => item.removeAttribute("aria-sort"));
+        heading.setAttribute("aria-sort", ascending ? "ascending" : "descending");
         heading.dataset.direction = ascending ? "asc" : "desc";
       };
       heading.addEventListener("click", sort);
       heading.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") sort();
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          sort();
+        }
       });
     });
   });
@@ -376,34 +389,49 @@
     });
   };
 
-  wireFilter(".vulnerability-filter", "[data-vulnerability-row]", "vulnerabilityFilter", (row, value) => {
-    if (value === "all") return true;
-    if (value === "update-or-mitigate") return Number(row.dataset.confirmed) > 0;
-    if (value === "review-applicability") return Number(row.dataset.possible) > 0;
-    if (value === "critical") return Number(row.dataset.critical) > 0;
-    if (value === "high") return Number(row.dataset.high) > 0;
-    return value === "known-exploited" && Number(row.dataset.kev) > 0;
-  });
-  document.querySelectorAll(".vulnerability-filter").forEach((button) => {
-    button.addEventListener("click", () => {
-      document.querySelectorAll("[data-vulnerability-row]").forEach((row) => {
-        const detail = document.getElementById(row.dataset.detailId);
-        if (!detail || !row.classList.contains("hidden")) return;
-        detail.classList.add("hidden");
-        document.querySelector(`[data-cve-expand="${detail.id}"]`)?.setAttribute("aria-expanded", "false");
-      });
-    });
-  });
-  wireFilter(".matrix-filter", "[data-matrix-row]", "matrixFilter", (row, value) => {
+  const softwareFilters = Array.from(document.querySelectorAll(".matrix-filter"));
+  const softwareSearch = document.getElementById("software-search");
+  let softwareFilter = "all-software";
+  const matchesSoftware = (row, value) => {
     if (value === "all-software") return true;
     if (value === "vulnerable") return row.dataset.vulnerable === "1";
+    if (value === "review-applicability") return Number(row.dataset.review) > 0;
+    if (value === "critical") return row.dataset.critical === "1";
+    if (value === "high") return row.dataset.high === "1";
+    if (value === "known-exploited") return Number(row.dataset.kev) > 0;
     if (value === "end-of-support") return row.dataset.eol === "1";
     if (value === "remote-access") return row.dataset.remote === "1";
     return value === "only-differences" && row.dataset.different === "1";
+  };
+  const filterSoftware = () => {
+    const query = softwareSearch?.value.trim().toLocaleLowerCase();
+    softwareRows.forEach((row) => {
+      const detail = document.getElementById(row.dataset.detailId);
+      const matchesSearch = !query || row.textContent.toLocaleLowerCase().includes(query)
+        || detail?.textContent.toLocaleLowerCase().includes(query);
+      const visible = matchesSearch && matchesSoftware(row, softwareFilter);
+      row.classList.toggle("hidden", !visible);
+      if (!visible && detail) {
+        detail.classList.add("hidden");
+        row.querySelector("[data-cve-expand]")?.setAttribute("aria-expanded", "false");
+      }
+    });
+  };
+  softwareSearch?.addEventListener("input", filterSoftware);
+  softwareFilters.forEach((button) => {
+    button.addEventListener("click", () => {
+      softwareFilter = button.dataset.matrixFilter;
+      softwareFilters.forEach((item) => {
+        item.classList.toggle("active", item === button);
+        item.setAttribute("aria-pressed", String(item === button));
+      });
+      filterSoftware();
+    });
   });
   document.querySelectorAll("[data-activate-matrix-filter]").forEach((link) => {
     link.addEventListener("click", () => {
       const value = link.dataset.activateMatrixFilter;
+      if (softwareSearch) softwareSearch.value = "";
       document.querySelector(`[data-matrix-filter="${value}"]`)?.click();
     });
   });
@@ -473,6 +501,11 @@
   const openFragment = () => {
     const target = fragmentTarget(location.hash);
     if (!target) return;
+    const softwareRow = target.closest("[data-matrix-row]");
+    if (softwareRow?.classList.contains("hidden")) {
+      if (softwareSearch) softwareSearch.value = "";
+      softwareFilters.find((button) => button.dataset.matrixFilter === "all-software")?.click();
+    }
     openDetailsChain(target);
     requestAnimationFrame(() => {
       target.scrollIntoView({ block: "start", behavior: "auto" });

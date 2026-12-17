@@ -576,8 +576,11 @@ def _build_provenance(
 
 
 def _discovery_source(value):
-    return {"CVE_LIST_CNA": SourceType.CNA, "MSRC": SourceType.MSRC, "OSV": SourceType.OSV,
-            "GITHUB_ADVISORY": SourceType.GITHUB_ADVISORY, "NODEJS_VENDOR": SourceType.NODEJS_VENDOR}.get(value, SourceType.NVD)
+    if value == "CVE_LIST_CNA":
+        return SourceType.CNA
+    if value in SourceType._value2member_map_:
+        return SourceType(value)
+    return SourceType.NVD
 
 
 def _discovery_references(assessment: CveAssessment) -> list[ReferenceRecord]:

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import re
 import zlib
@@ -15,6 +16,7 @@ from cve.environment import architecture_identity, platform_matches
 from cve.exceptions import CveProductDeadline
 from cve.models import ApplicabilityStatus as Status, CveAssessment, CveDataQuality, CveRecord
 from cve.providers.cve_program import parse_cna_affected
+from cve.vendor_identity import DELL_PRODUCTS, EUVD_FAMILIES, NVIDIA_PRODUCTS
 
 
 _STABLE_NODE = re.compile(r"(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})", re.ASCII)
@@ -24,7 +26,10 @@ _PACKAGE_PROVIDERS = frozenset({"OSV", "GITHUB_ADVISORY"})
 _SOURCE_FAMILIES = {
     "CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"}), "MSRC": MSRC_FAMILIES,
     "OSV": _PACKAGE_FAMILIES, "GITHUB_ADVISORY": _PACKAGE_FAMILIES,
+    "ENISA_EUVD": EUVD_FAMILIES, "DELL_DSA": frozenset(DELL_PRODUCTS.values()),
+    "NVIDIA_BULLETINS": frozenset(NVIDIA_PRODUCTS.values()), "CVEDETAILS": frozenset({"nodejs", "vscode", "edge"}),
 }
+_NORMALIZED_PROVIDERS = _SOURCE_FAMILIES.keys() - {"CVE_LIST_CNA", "NODEJS_VENDOR"}
 
 
 @dataclass(slots=True)
@@ -41,9 +46,13 @@ class ProductDiscovery:
         self.now = now or datetime.now(timezone.utc)
         self.snapshots = {}
         self.revisions = {}
+        authorized_directory = os.getenv("CSA_CVEDETAILS_SNAPSHOT_DIR") if directory == SNAPSHOT_DIRECTORY else None
         for provider, file in SOURCE_FILES.items():
+            if provider == "CVEDETAILS" and directory == SNAPSHOT_DIRECTORY and not authorized_directory:
+                continue
+            source_directory = Path(authorized_directory) if provider == "CVEDETAILS" and authorized_directory else directory
             try:
-                document, digest = load_snapshot(directory / file, provider)
+                document, digest = load_snapshot(source_directory / file, provider)
                 if utc_date(document["snapshotAt"]) > self.now:
                     raise ValueError("Snapshot date in the future")
             except (OSError, EOFError, ValueError, RecursionError, zlib.error):
@@ -75,6 +84,9 @@ class ProductDiscovery:
                 continue
             snapshot = self.snapshots.get(provider)
             if snapshot is None:
+                if provider == "CVEDETAILS":
+                    trace["reason"] = "AUTHORIZED_SNAPSHOT_UNAVAILABLE"
+                    continue
                 trace.update(status="FAILED", reason="SNAPSHOT_UNAVAILABLE")
                 continue
             trace.update(snapshotAt=snapshot["snapshotAt"], revision=snapshot["revision"],
@@ -103,7 +115,7 @@ class ProductDiscovery:
                     continue
                 if (provider == "CVE_LIST_CNA" and not isinstance(record.get("affected"), list)
                         or provider == "NODEJS_VENDOR" and not all(isinstance(record.get(field), str) for field in ("affected", "fixed"))
-                        or provider in _PACKAGE_PROVIDERS | {"MSRC"} and (
+                        or provider in _NORMALIZED_PROVIDERS and (
                             not isinstance(record.get("targets"), list) or not record["targets"]
                             or not all(map(valid_target, record["targets"])))):
                     trace.update(status="PARTIAL", reason="MALFORMED_ADVISORY")
@@ -128,6 +140,8 @@ class ProductDiscovery:
                                                status, reason, code, fixed, ranges, stale))
             if len(records) > MAX_FAMILY_ROWS:
                 trace.update(status="PARTIAL", reason="SOURCE_RECORD_LIMIT")
+            if trace["status"] in {"EMPTY", "COMPLETE"} and snapshot.get("datasetScope", {}).get("truncatedProducts"):
+                trace.update(status="PARTIAL", reason="UPSTREAM_QUERY_LIMIT")
         return result
 
 
@@ -344,7 +358,8 @@ def _assessment(software, identity, provider, row, lookup, status, reason, code,
         "provider": provider, "originalId": row.get("originalId", cve), "scope": identity.family,
         "state": status.value, "reasonCode": code, "reason": reason, "ranges": ranges,
         "versionSource": identity.version.source, "snapshotAt": lookup["snapshotAt"],
-        "revision": lookup["revision"], "recordUpdatedAt": row.get("modified"), "stale": stale,
+        "revision": lookup["revision"], "indexSha256": lookup["indexSha256"],
+        "recordPublishedAt": row.get("published"), "recordUpdatedAt": row.get("modified"), "stale": stale,
         "authority": row.get("authority", "Node.js Security WG"), "references": references,
         "fixedVersion": fixed, "cvss": metrics,
     }

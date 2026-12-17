@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tarfile
 from tempfile import NamedTemporaryFile
 import time
 from urllib.parse import urlsplit
@@ -21,11 +22,15 @@ import requests
 from cve.advisory_import import github_records, msrc_records, osv_records
 from cve.discovery_identity import MSRC_FAMILIES, NUGET_RUNTIME_PACKAGES
 from cve.discovery_snapshot import MAX_INDEX_BYTES, SCHEMA, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot
+from cve.vendor_advisory_import import cvedetails_records, euvd_records, nvidia_csaf_records, vendor_cna_records
+from cve.vendor_identity import DELL_PRODUCTS, EUVD_FAMILIES, EUVD_QUERIES, NVIDIA_PRODUCTS
+from software.dotnet_releases import RUNTIME_COMPONENTS, stable_parts
 
 
 _MSRC = "https://api.msrc.microsoft.com/cvrf/v3.0/"
 _OSV = "https://storage.googleapis.com/osv-vulnerabilities/NuGet/all.zip"
 _GITHUB = "https://api.github.com/advisories"
+_EUVD = "https://euvdservices.enisa.europa.eu/api/search"
 _MONTH = re.compile(r"20[0-9]{2}-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)")
 _BODY_LIMIT = 48 * 1024 * 1024
 _ADVISORY_LIMIT = 512 * 1024
@@ -141,6 +146,33 @@ def _osv(inputs):
     return rows.items(), [manifest], {"ecosystem": "NuGet", "packages": sorted(NUGET_RUNTIME_PACKAGES)}
 
 
+def _dotnet_releases(inputs, as_of, destination):
+    channels = {}
+    for branch in ("6.0", "7.0", "8.0", "9.0", "10.0", "11.0"):
+        url = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{branch}/releases.json"
+        data, manifest = inputs.get(url, f"dotnet-{branch}")
+        document = json.loads(data)
+        if document["channel-version"] != branch:
+            raise ValueError("Microsoft release metadata has a different channel")
+        releases = []
+        for release in document["releases"]:
+            if not stable_parts(release["release-version"]) or release["release-date"] > as_of.date().isoformat():
+                continue
+            components = {}
+            for name in RUNTIME_COMPONENTS.values():
+                row = release.get(name) or {}
+                arches = {item["rid"].removeprefix("win-") for item in row.get("files", [])
+                          if item.get("rid") in {"win-x64", "win-x86", "win-arm64"}}
+                if arches and stable_parts(row.get("version")):
+                    components[name] = dict(version=row["version"], windows=sorted(arches))
+            sdks = [row["version"] for row in release.get("sdks", []) if stable_parts(row.get("version"))]
+            releases.append(dict(source=url, components=components, sdks=sorted(sdks),
+                                 cves=sorted(row["cve-id"] for row in release.get("cve-list", []))))
+        channels[branch] = dict(releases=releases, upstreamSha256=manifest["sha256"], retrievedAt=manifest["retrievedAt"])
+    _atomic(destination, _json_bytes(dict(schema=1, snapshotAt=as_of.isoformat(), channels=channels)) + b"\n")
+    print(json.dumps({"provider": "DOTNET_RELEASES", "channels": {branch: len(row["releases"]) for branch, row in channels.items()}}))
+
+
 def _github(inputs):
     rows = {}
     manifests = []
@@ -165,14 +197,87 @@ def _github(inputs):
     return rows.items(), manifests, {"ecosystem": "NuGet", "packages": sorted(NUGET_RUNTIME_PACKAGES), "reviewed": True}
 
 
+def _euvd(inputs):
+    rows, manifests, truncated = {}, [], []
+    for number, (product, vendor) in enumerate(EUVD_QUERIES):
+        for page in range(6):
+            params = {"product": product, "vendor": vendor, "size": 100, "page": page}
+            body, manifest = inputs.get(_EUVD, f"euvd-{number}-{page}", params=params)
+            manifests.append(manifest)
+            result = json.loads(body)
+            for advisory in result["items"]:
+                for family, row in euvd_records(advisory):
+                    rows[(family, row["id"], row["originalId"])] = row
+            if (page + 1) * 100 >= result["total"] and (result["items"] or result["total"] == 0):
+                break
+            if not result["items"]:
+                raise ValueError("EUVD omitted a declared page")
+        else:
+            truncated.append(product)
+    return rows.items(), manifests, {"publicProducts": [product for product, _ in EUVD_QUERIES], "truncatedProducts": truncated}
+
+
+def _archive_rows(args, as_of):
+    path = args.archive
+    if not path or not args.sha256 or path.stat().st_size > 512 * 1024 * 1024:
+        raise ValueError("Provide a bounded authorized source archive and its SHA-256")
+    with path.open("rb") as file:
+        if hashlib.file_digest(file, "sha256").hexdigest() != args.sha256.lower():
+            raise ValueError("Source archive digest mismatch")
+    if args.provider == "CVEDETAILS":
+        if not args.authorized_export or path.stat().st_size > _BODY_LIMIT:
+            raise ValueError("An authorized CVEDetails export is required")
+        rows = list(cvedetails_records(json.loads(path.read_bytes())))
+        source = "https://www.cvedetails.com/documentation/apis"
+    else:
+        if not args.revision or not re.fullmatch(r"[a-f0-9]{40}", args.revision):
+            raise ValueError("A pinned upstream archive revision is required")
+        dell = args.provider == "DELL_DSA"
+        project = "CVEProject/cvelistV5" if dell else "NVIDIA/product-security"
+        source = f"https://github.com/{project}/tree/{args.revision}"
+        rows = []
+        total_bytes, count = 0, 0
+        with tarfile.open(path, "r|gz") as archive:
+            for member in archive:
+                total_bytes += member.size
+                count += 1
+                if total_bytes > 5 * 1024**3 or count > 680000:
+                    raise ValueError("Source archive exceeds member limits")
+                relative = member.name.partition("/")[2]
+                matched = (re.fullmatch(r"cves/20[0-9]{2}/[^/]+/CVE-[0-9-]+\.json", relative) if dell else
+                           re.fullmatch(r"20[0-9]{2}/[0-9]+/(?:CVE-[0-9-]+|[0-9]+)\.json", relative))
+                if not member.isfile() or not matched:
+                    continue
+                if member.size > 32 * 1024 * 1024:
+                    raise ValueError("Vendor advisory exceeds member limit")
+                with archive.extractfile(member) as file:
+                    raw = file.read()
+                if dell and b"c550e75a-17ff-4988-97f0-544cde3820fe" not in raw:
+                    continue
+                document = json.loads(raw)
+                link = f"https://github.com/{project}/blob/{args.revision}/{relative}"
+                if "cveMetadata" in document:
+                    rows.extend(vendor_cna_records(document, args.provider, link))
+                elif not dell:
+                    rows.extend(nvidia_csaf_records(document, link))
+    projected = {(family, row["id"], row["originalId"]): row for family, row in rows}
+    return projected.items(), [{"url": source, "sha256": args.sha256.lower(), "params": None,
+                                "retrievedAt": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}], {"source": source}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider", required=True, choices=("MSRC", "OSV", "GITHUB_ADVISORY"))
+    parser.add_argument("--provider", required=True, choices=("MSRC", "OSV", "GITHUB_ADVISORY", "DOTNET_RELEASES",
+        "ENISA_EUVD", "DELL_DSA", "NVIDIA_BULLETINS", "CVEDETAILS"))
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=SNAPSHOT_DIRECTORY)
     parser.add_argument("--offline", action="store_true", help="Use previously frozen public responses")
     parser.add_argument("--as-of", type=datetime.fromisoformat)
     parser.add_argument("--months", type=int, choices=range(1, 13), default=12)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--revision")
+    parser.add_argument("--sha256")
+    parser.add_argument("--authorized-export", action="store_true", help="Confirm the CVEDetails data licence permits this local use")
     args = parser.parse_args()
     if args.offline and not args.as_of:
         parser.error("--offline requires the original snapshot time in --as-of")
@@ -181,9 +286,21 @@ def main():
         parser.error("--as-of must include the UTC offset")
     inputs = PublicInputs(args.cache, args.offline)
     provider = args.provider
+    if provider == "DOTNET_RELEASES":
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        _dotnet_releases(inputs, as_of, args.output.parent / "dotnet_release_security.json")
+        return
     if provider == "MSRC":
         rows, manifest, scope = _msrc(inputs, as_of, args.months)
         keys = MSRC_FAMILIES
+    elif provider == "ENISA_EUVD":
+        rows, manifest, scope = _euvd(inputs)
+        keys = EUVD_FAMILIES
+    elif provider in {"DELL_DSA", "NVIDIA_BULLETINS", "CVEDETAILS"}:
+        if provider == "CVEDETAILS" and args.output.resolve() == SNAPSHOT_DIRECTORY.resolve():
+            parser.error("CVEDetails exports require a separate assessor-managed snapshot directory")
+        rows, manifest, scope = _archive_rows(args, as_of)
+        keys = (DELL_PRODUCTS.values() if provider == "DELL_DSA" else NVIDIA_PRODUCTS.values() if provider == "NVIDIA_BULLETINS" else {"nodejs", "vscode", "edge"})
     else:
         rows, manifest, scope = (_osv if provider == "OSV" else _github)(inputs)
         keys = NUGET_RUNTIME_PACKAGES

@@ -3,6 +3,7 @@
 import re
 
 from cve.models import ApplicabilityStatus as Status
+from software.dotnet_releases import RUNTIME_COMPONENTS, sdk_band
 from software.version import compare_applicability_versions
 
 
@@ -31,6 +32,14 @@ def advisory_outcome(identity, record):
         branch = row.get("branch")
         if branch and not installed.startswith(branch + "."):
             continue
+        if identity.family in RUNTIME_COMPONENTS and any(
+            sdk_band(version) for version in (installed, row.get("fixed"), row.get("maximum"))
+        ):
+            pending.append("DOTNET_FIXED_RELEASE_UNVERIFIED")
+            continue
+        if row.get("sdkFeatureBand") is not None and sdk_band(installed) != row["sdkFeatureBand"]:
+            pending.append("DOTNET_SDK_FEATURE_BAND_UNRESOLVED")
+            continue
         scheme = row.get("scheme", "dotnet-release")
         matched = _matches(installed, row, scheme)
         if matched is False:
@@ -38,7 +47,7 @@ def advisory_outcome(identity, record):
         if matched is None:
             pending.append(row.get("reasonCode", "VERSION_SCHEME_UNSUPPORTED"))
         elif row.get("conditions") or (arch and not identity.architecture):
-            pending.append("ADVISORY_CONDITIONS_UNRESOLVED")
+            pending.append(row.get("reasonCode", "ADVISORY_CONDITIONS_UNRESOLVED"))
         else:
             matches.append(row)
             fixed = row.get("fixed")

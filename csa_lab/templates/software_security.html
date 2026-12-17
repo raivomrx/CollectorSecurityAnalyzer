@@ -1,0 +1,50 @@
+<span id="software-matrix" tabindex="-1"></span>
+<div class="filter-bar no-print" role="group" aria-label="Software filters">
+  {% for title, value in [("All software", "all-software"), ("Vulnerable", "vulnerable"), ("Review applicability", "review-applicability"), ("Critical", "critical"), ("High", "high"), ("Known exploited", "known-exploited"), ("End of support", "end-of-support"), ("Remote access", "remote-access"), ("Only differences", "only-differences")] %}
+  <button type="button" class="matrix-filter{% if loop.first %} active{% endif %}" data-matrix-filter="{{ value }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ title }}</button>
+  {% endfor %}
+  <label for="software-search">Search software</label><input id="software-search" type="search" placeholder="Name, version, endpoint or CVE">
+</div>
+<div class="table-scroll software-overview"><table class="sortable software-matrix responsive-cards">
+  <thead><tr><th>Software</th><th>Installed version</th><th>Endpoints</th><th>CVEs for review</th><th>Highest severity</th><th>CISA KEV</th><th>Vendor support</th><th>Recommended action</th></tr></thead>
+  <tbody>{% for item in model.softwareSecurity %}{% set detail_id = item.anchorId ~ "-details" %}
+    <tr id="{{ item.anchorId }}" class="vulnerability-summary-row" data-matrix-row data-detail-id="{{ detail_id }}"
+        data-vulnerable="{{ 1 if item.detected else 0 }}" data-review="{{ item.review }}" data-kev="{{ item.knownExploited }}"
+        data-critical="{{ 1 if item.highestSeverity == 'CRITICAL' or (item.highestCvss is not none and item.highestCvss >= 9) else 0 }}"
+        data-high="{{ 1 if item.highestSeverity in ['HIGH', 'CRITICAL'] or (item.highestCvss is not none and item.highestCvss >= 7) else 0 }}"
+        data-eol="{{ 1 if item.unsupported else 0 }}" data-remote="{{ 1 if item.remote else 0 }}" data-different="{{ 1 if item.different else 0 }}">
+      <td data-label="Software">{% if item.findingAnchor %}<span id="finding-details-{{ item.findingAnchor }}" tabindex="-1"></span>{% endif %}<button type="button" class="cve-expand" data-cve-expand="{{ detail_id }}" aria-controls="{{ detail_id }}" aria-expanded="false"><span class="disclosure-chevron" aria-hidden="true"></span>{{ item.software }}</button></td>
+      <td data-label="Installed version">{{ item.version }}</td>
+      <td data-label="Endpoints">{% set names = item.affectedEndpointLinks if item.detected else [] %}{% if names %}{{ names|length }} / {{ item.endpoints|length }} affected or under review{% else %}{{ item.endpoints|length }} with installation{% endif %}</td>
+      <td data-label="CVEs for review">{% if item.detected %}{{ item.detected }}{% elif item.coverage == ['COMPLETED'] %}0{% else %}Assessment incomplete{% endif %}</td>
+      <td data-label="Highest severity">{% if item.detected %}<span class="severity severity-{{ item.highestSeverity|lower }}">{{ item.highestSeverity }}</span>{% if item.highestCvss is not none %} <span>CVSS {{ item.highestCvss }}</span>{% endif %}{% else %}&mdash;{% endif %}</td>
+      <td data-label="CISA KEV">{% if item.knownExploited %}{{ item.knownExploited }}{% else %}&mdash;{% endif %}</td>
+      <td data-label="Vendor support">{{ item.lifecycle|join(", ") }}</td>
+      <td data-label="Recommended action">{% for action in item.actions %}<a href="#{{ action.anchor }}">{{ action.label }}</a>{% if not loop.last %}<br>{% endif %}{% else %}{% if item.coverage != ['COMPLETED'] %}Complete assessment{% else %}&mdash;{% endif %}{% endfor %}</td>
+    </tr>
+    <tr id="{{ detail_id }}" class="expanded-cve-details hidden" data-cve-detail-row><td colspan="8">
+      <details class="installation-comparison"><summary>Installations and assessment status</summary>
+        <table><thead><tr><th>Endpoint</th><th>Architecture and scope</th><th>CVE evaluation</th><th>Lifecycle</th></tr></thead><tbody>
+        {% for installation in item.installations %}<tr><td>{% if model.options.includeEndpointDetails %}<a href="#{{ installation.anchor }}">{{ installation.endpoint }}</a>{% else %}{{ installation.endpoint }}{% endif %}</td><td>{{ installation.architecture or "Unknown" }} · {{ installation.scope or "Unknown" }}</td><td>{{ installation.coverage|replace('_', ' ') }}</td><td>{{ installation.lifecycle|replace('_', ' ') }}</td></tr>{% endfor %}
+        </tbody></table>
+      </details>
+      {% if item.cves %}<div class="cve-detail-grid">{% for cve in item.cves %}<article class="cve-detail">
+        <h4><a href="{{ cve.recordUrl }}">{{ cve.cveId }}</a></h4>
+        <p><span class="severity severity-{{ cve.severity|lower }}">{{ cve.severity }}</span> CVSS {{ cve.cvss if cve.cvss is not none else "Unknown" }}{% if cve.knownExploited %} · <a href="{{ cve.cisaUrl }}">CISA KEV</a>{% endif %}</p>
+        <ul>{% for installation in cve.installations %}<li>
+          {% if model.options.includeEndpointDetails %}<a href="#{{ installation.softwareAnchor }}">{{ installation.endpoint }} installation</a>{% else %}{{ installation.endpoint }} installation{% endif %} · {{ "Affected" if installation.reviewState == "AFFECTED" else "Review applicability" }}.
+          {{ installation.rationale }}
+          {% if installation.fixedVersions %}<p>Vendor fixed versions for this release line: {{ installation.fixedVersions|join(", ") }}</p>{% endif %}
+          {% if installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution or installation.rawInstalledVersion != installation.installedVersion %}
+          <details><summary>Technical evidence</summary>
+            {% if installation.rawInstalledVersion != installation.installedVersion %}<p>Raw installer version {{ installation.rawInstalledVersion }}.</p>{% endif %}
+            {% if installation.affectedVersionRange %}<p>Affected range {{ installation.affectedVersionRange }}</p>{% endif %}
+            {% if installation.sourceResolution %}<p>Source trust {{ installation.sourceResolution.status|replace("_", " ") }}. {{ installation.sourceResolution.rationale }}</p>{% endif %}
+            {% if installation.discoveryEvidence %}<pre>{{ installation.discoveryEvidence|tojson }}</pre>{% endif %}
+          </details>{% endif %}
+        </li>{% endfor %}</ul>
+        {% if cve.references %}<details><summary>Advisory references</summary><ul class="advisory-links">{% for url in cve.references %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ul></details>{% endif %}
+      </article>{% endfor %}</div>{% endif %}
+    </td></tr>
+  {% else %}<tr><td colspan="8">No software inventory records are available.</td></tr>{% endfor %}</tbody>
+</table></div>

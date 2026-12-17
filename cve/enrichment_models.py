@@ -28,6 +28,10 @@ class SourceType(str, Enum):
     OSV = "OSV"
     GITHUB_ADVISORY = "GITHUB_ADVISORY"
     NODEJS_VENDOR = "NODEJS_VENDOR"
+    ENISA_EUVD = "ENISA_EUVD"
+    DELL_DSA = "DELL_DSA"
+    NVIDIA_BULLETINS = "NVIDIA_BULLETINS"
+    CVEDETAILS = "CVEDETAILS"
 
 
 class ExploitationStatus(str, Enum):

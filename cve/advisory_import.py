@@ -7,6 +7,7 @@ import re
 from cve.discovery_advisories import cvss_fields
 from cve.discovery_identity import NUGET_RUNTIME_PACKAGES
 from cve.discovery_snapshot import CVE_ID, safe_https
+from software.dotnet_releases import sdk_band, windows_fixed_release
 
 
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}")
@@ -18,7 +19,7 @@ _MSRC_PRODUCTS = {
     "microsoft visual c++ redistributable": "vc-redist-14",
     "microsoft visual c++ 2015-2022 redistributable": "vc-redist-14",
 }
-_MSRC_RUNTIME = re.compile(r"(?P<product>\.net(?: core)?|asp\.net core|(?:\.net )?windows desktop runtime) (?P<branch>[0-9]+\.[0-9]+)(?: installed on windows(?: (?P<arch>x64|x86|arm64))?)", re.I)
+_MSRC_RUNTIME = re.compile(r"(?P<product>\.net(?: core)?(?: sdk| runtime)?|asp\.net core|(?:\.net )?windows desktop runtime) (?P<branch>[0-9]+\.[0-9]+) installed on windows(?: (?P<arch>x64|x86|arm64))?", re.I)
 
 
 def _when(value):
@@ -43,7 +44,11 @@ def _msrc_identity(label):
     label = label.strip().casefold()
     if match := _MSRC_RUNTIME.fullmatch(label):
         if match["product"] in {".net", ".net core"}:
-            families = ("dotnet-runtime", "dotnet-desktop", "dotnet-aspnet")
+            families = ("dotnet-runtime", "dotnet-desktop", "dotnet-aspnet", "dotnet-sdk")
+        elif match["product"].endswith(" sdk"):
+            families = ("dotnet-sdk",)
+        elif match["product"] in {".net runtime", ".net core runtime"}:
+            families = ("dotnet-runtime",)
         elif match["product"] == "asp.net core":
             families = ("dotnet-aspnet",)
         else:
@@ -78,18 +83,30 @@ def msrc_records(document, document_id):
             families, branch, arch = _msrc_identity(label)
             for family in families:
                 candidates = sorted(fixes[product])
-                fixed = candidates[0] if len(candidates) == 1 and _VERSION.fullmatch(candidates[0]) else None
+                release_sources = set()
+                if family.startswith("dotnet-"):
+                    mappings = [windows_fixed_release(family, build, cve, arch) for build in candidates]
+                    fixes_for_role = {version for version, _ in mappings if version}
+                    release_sources = {source for _, source in mappings if source}
+                    fixed = next(iter(fixes_for_role)) if len(fixes_for_role) == 1 else None
+                    if family == "dotnet-sdk" and not fixed and families != ("dotnet-sdk",):
+                        continue
+                else:
+                    fixed = candidates[0] if len(candidates) == 1 and _VERSION.fullmatch(candidates[0]) else None
                 if branch and fixed and not fixed.startswith(branch + "."):
                     fixed = None
                 # The .NET product label declares a release branch explicitly.
                 # A desktop fixed build alone does not establish a lower bound.
                 track = branch or (".".join(fixed.split(".")[:1 if family in {"edge", "webview2"} else 2]) if fixed else None)
+                band = sdk_band(fixed) if family == "dotnet-sdk" else None
+                minimum = f"{branch}.{band * 100 if band else 0}" if branch else None
                 target = dict(productId=product, product=label, branch=track, architecture=arch,
                               platform="Windows", maximum=fixed, fixed=fixed,
-                              minimum=branch + ".0" if branch else None,
+                              minimum=minimum, sdkFeatureBand=band, releaseMetadata=sorted(release_sources),
                               conditions=[] if branch and fixed else ["Vendor release scope requires verification"],
                               unscoped=not track,
-                              reasonCode="ADVISORY_CONDITIONS_UNRESOLVED", scheme="numeric",
+                              reasonCode="DOTNET_FIXED_RELEASE_UNVERIFIED" if family.startswith("dotnet-") and not fixed else "ADVISORY_CONDITIONS_UNRESOLVED",
+                              scheme="numeric",
                               vendorFixedBuilds=candidates)
                 by_family[family].append(target)
         for family, targets in by_family.items():
@@ -103,7 +120,8 @@ def msrc_records(document, document_id):
             yield family, dict(id=cve, originalId=document_id + ":" + cve, authority="Microsoft Security Response Center",
                                published=_when(dates.get("InitialReleaseDate")), modified=_when(dates.get("CurrentReleaseDate")),
                                cvss=cvss_fields(score.get("BaseScore"), score.get("Vector"), rating),
-                               references=[f"https://msrc.microsoft.com/update-guide/vulnerability/{cve}"], targets=targets)
+                               references=sorted({f"https://msrc.microsoft.com/update-guide/vulnerability/{cve}",
+                                                  *(source for target in targets for source in target["releaseMetadata"])}), targets=targets)
 
 
 def _package(item, *, ecosystem):
