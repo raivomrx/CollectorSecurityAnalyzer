@@ -42,6 +42,8 @@ def os_identity(value: str | None) -> tuple[str, str | None] | None:
         return "macos", None
     if text == "chrome os":
         return "chromeos", None
+    if text == "iphone os":
+        return "ios", None
     if text in {"android", "ios", "freebsd", "chromeos"}:
         return text, None
     return None

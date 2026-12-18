@@ -23,10 +23,11 @@ OS_VERSION_KEYS = ("OSVersion", "OperatingSystemVersion", "operatingSystem.versi
 START = ("versionStartIncluding", "versionStartExcluding")
 END = ("versionEndIncluding", "versionEndExcluding")
 TEAMS_CLASSIC_VERSION = re.compile(r"1\.[0-9]{1,3}\.0{1,2}\.[0-9]{1,8}")
-CHROME_SCOPE = re.compile(r"\bin Google Chrome (?:on|for)\s+", re.I)
-CHROME_PLATFORM = re.compile(CHROME_SCOPE.pattern + r"(Linux|Windows|macOS|Mac|Android|iOS|ChromeOS) (?:prior to|before) ([0-9]+(?:\.[0-9]+){3})(?![\w-]|\.[0-9])", re.I)
+CHROME_SCOPE = re.compile(r"\bin Google Chrome (?:on(?:\s+on)?|for)\s+", re.I)
+CHROME_PLATFORMS = r"Linux|Windows|macOS|Mac|Android|iOS|ChromeOS"
+CHROME_PLATFORM = re.compile(CHROME_SCOPE.pattern + rf"({CHROME_PLATFORMS}) (?:prior to|before) ([0-9]+(?:\.[0-9]+){{3}})(?![\w-]|\.[0-9])", re.I)
 CHROME_LINUX_TOOLKIT = re.compile(r"\bin Linux Toolkit Theming in Google Chrome prior to\b", re.I)
-CHROME_UNPARSED_PLATFORM = re.compile(r"\b(?:on|for)\s+(?:Linux|Windows|macOS|Mac|Android|iOS|ChromeOS)\b", re.I)
+CHROME_UNPARSED_PLATFORM = re.compile(rf"\b(?:on|for)\s+(?:{CHROME_PLATFORMS})\b|\b(?:{CHROME_PLATFORMS})\s+(?:prior to|before)\b", re.I)
 CHROME_RELEASE_REFERENCE = re.compile(r"https://chromereleases\.googleblog\.com/20[0-9]{2}/[0-9]{2}/[^?#]+\.html(?:[?#].*)?")
 
 
@@ -109,7 +110,7 @@ def _chrome_scope(software, cve, version, operating_system, result):
     hints = list(CHROME_SCOPE.finditer(cve.description))
     remaining = CHROME_PLATFORM.sub("", cve.description)
     if hints and (len(hints) != len(clauses) or CHROME_UNPARSED_PLATFORM.search(remaining)):
-        return result if result.status == ApplicabilityStatus.NOT_AFFECTED else review(
+        return result if structured or result.status == ApplicabilityStatus.NOT_AFFECTED else review(
             "CHROME_SCOPE_UNRESOLVED", "Chrome CNA description contains a platform clause with incomplete bounds")
     toolkit = bool(CHROME_LINUX_TOOLKIT.search(cve.description))
     if not clauses and not toolkit:

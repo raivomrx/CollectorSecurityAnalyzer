@@ -65,6 +65,24 @@ class ChromeEvidenceTests(unittest.TestCase):
                                  scope="cpe:2.3:a:google:chrome:*:*:*:*:*:linux:*:*")
         self.assertEqual((conflict.status, conflict.reason_code), (Status.NOT_EVALUATED, "CHROME_SOURCE_SCOPE_CONFLICT"))
 
+    def test_publisher_stutter_and_incomplete_text_keep_structured_windows_match(self):
+        windows_cpe = "cpe:2.3:a:google:chrome:*:*:*:*:*:windows:*:*"
+        clause = _WINDOWS_CLAUSE.replace("Chrome on", "Chrome on on")
+        for text in (clause, "Issue in Google Chrome on Windows and macOS before the update"):
+            result = self.evaluate(text, _WINDOWS, scope=windows_cpe)
+            self.assertEqual((result.status, result.reason_code), (Status.AFFECTED, "VERSION_MATCH"))
+        self.assertEqual(self.evaluate(clause, _LINUX).status, Status.NOT_AFFECTED)
+
+    def test_mobile_prerequisite_agrees_with_vendor_scope(self):
+        software = normalize_software("Google LLC", "Google Chrome", "158.0.8127.104")
+        raw = _nvd_record(text="Synthetic finding in Chrome for iOS in Google Chrome on on iOS prior to 158.0.8127.107.")
+        node = raw["configurations"][0]["nodes"][0]
+        node["operator"] = "AND"
+        node["cpeMatch"].append({"vulnerable": False, "criteria": "cpe:2.3:o:apple:iphone_os:-:*:*:*:*:*:*:*"})
+        for system, status in ((_WINDOWS, Status.NOT_AFFECTED), ({"OS": "iOS"}, Status.AFFECTED)):
+            result = evaluate_applicability_result(software, _CANDIDATE, parse_cve_record(raw), system)
+            self.assertEqual(result.status, status)
+
     def test_bounds_and_paths_are_preserved_without_conflating_branches(self):
         raw = _nvd_record(text="Synthetic advisory")
         leaf = raw["configurations"][0]["nodes"][0]["cpeMatch"][0]

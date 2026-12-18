@@ -46,6 +46,8 @@ The 50% target remains open. The terminal reasons in the expanded run were 63 mi
 
 The separate frozen Chrome test reused the same 8,236 records at all three versions. CVE-2026-141700 retained the confirmed Windows platform exclusion at 149.0.7827.197 and fell outside the version bounds at 159.0.8154.59 and 159.0.8154.108. At the two updated versions there were zero confirmed Chrome matches and 13 unresolved records in that cache. The architectural synthetic multi-platform regression is separate from those live historical facts.
 
+At 149.0.7827.197, 8,169 dispositions were identical. The Windows test could exclude 65 former review cases using the explicit mobile scope, including the iPhone OS CPE family. CVE-2026-147970 moved from affected to excluded because Google's advisory scopes it to Android. CVE-2026-13777 moved from excluded to review because Google's iOS description conflicts with NVD's structured Windows scope. The 2,616 other formerly confirmed findings retained confirmation. The parser accepts the repeated “on” found in published Chrome descriptions and retains specific structured evidence when a text clause is incomplete. [CVE-2026-147970](https://nvd.nist.gov/vuln/detail/CVE-2026-147970) · [CVE-2026-13777](https://nvd.nist.gov/vuln/detail/CVE-2026-13777)
+
 ## Public source revisions
 
 | Provider | Evidence |
