@@ -65,13 +65,14 @@ class ExecutiveSimplificationTests(unittest.TestCase):
 
     def test_vendor_lifecycle_boundaries_and_supplement(self):
         repository = LifecycleRepository()
-        observed_on = date(2026, 12, 15)
+        observed_on = date(2026, 12, 19)
         node = normalize_software("Node.js Foundation", "Node.js", "11.15.0")
         result = repository.assess(node, assessed_on=observed_on)
         self.assertEqual(result.status, LifecycleStatus.OUT_OF_SUPPORT)
         self.assertEqual(result.end_of_support_date, date(2019, 6, 1))
         self.assertEqual(result.supplemental_source, "https://endoflife.date/nodejs")
         self.assertIn("CSA used the vendor date", result.rationale)
+        self.assertEqual(repository.assess(node, assessed_on=date(2026, 12, 1)).status, LifecycleStatus.NOT_EVALUATED)
         current = normalize_software("OpenJS Foundation", "Node.js", "24.15.0")
         self.assertEqual(repository.assess(current, assessed_on=observed_on).status, LifecycleStatus.SUPPORTED)
         self.assertEqual(repository.assess(current, assessed_on=date(2027, 4, 1)).status, LifecycleStatus.NOT_EVALUATED)

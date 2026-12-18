@@ -356,7 +356,7 @@ class CveService:
                 for record in records:
                     if isinstance(self.client, NvdClient):
                         self.client._check_cancelled()
-                    assessment = _assess(software, cpe, record, raw_data, self.discovery is not None, version=version)
+                    assessment = _assess(software, cpe, record, raw_data, self.discovery is not None, version)
                     nvd_assessments.append(assessment)
                     assessment_rows.setdefault(product_key, {})[
                         assessment.cve.cve_id, assessment.applicability
@@ -516,7 +516,7 @@ def _assess(
     record: CveRecord,
     raw_data: dict[str, Any] | None,
     review_prerequisites: bool = False,
-    *, version=None,
+    version=None,
 ) -> CveAssessment:
     """Create an applicability assessment."""
 
