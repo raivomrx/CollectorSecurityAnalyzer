@@ -48,6 +48,29 @@ The separate frozen Chrome test reused the same 8,236 records at all three versi
 
 At 149.0.7827.197, 8,169 dispositions were identical. The Windows test could exclude 65 former review cases using the explicit mobile scope, including the iPhone OS CPE family. CVE-2026-147970 moved from affected to excluded because Google's advisory scopes it to Android. CVE-2026-13777 moved from excluded to review because Google's iOS description conflicts with NVD's structured Windows scope. The 2,616 other formerly confirmed findings retained confirmation. The parser accepts the repeated “on” found in published Chrome descriptions and retains specific structured evidence when a text clause is incomplete. [CVE-2026-147970](https://nvd.nist.gov/vuln/detail/CVE-2026-147970) · [CVE-2026-13777](https://nvd.nist.gov/vuln/detail/CVE-2026-13777)
 
+## Controlled performance
+
+The offline A/B used the same Windows machine, the full frozen inventory, the same source files and captured NVD pages, and three repetitions of each arm and cache condition. Multi-endpoint workloads repeated inventory and alternated collected OS evidence with missing OS evidence so applicability decisions could differ by endpoint. Cold began with an empty SQLite response cache and served misses from the frozen capture. Warm populated SQLite with the valid captured pages before timing. Each repetition started a fresh Python process and built one actual offline endpoint report after scanning all scheduled endpoints. Fleet report rendering was measured separately. Decision distributions for each endpoint matched across all A/B runs.
+
+| Endpoints | Cache | Baseline median | Candidate median | Reduction | Peak working set baseline / candidate |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Cold | 11.70 s | 10.72 s | 8.4% | 331.5 / 414.5 MiB |
+| 1 | Warm | 10.14 s | 9.36 s | 7.7% | 332.4 / 405.6 MiB |
+| 2 | Cold | 15.66 s | 12.93 s | 17.4% | 408.6 / 412.8 MiB |
+| 2 | Warm | 13.24 s | 11.14 s | 15.9% | 408.6 / 404.7 MiB |
+| 10 | Cold | 44.18 s | 25.67 s | 41.9% | 417.6 / 413.1 MiB |
+| 10 | Warm | 45.04 s | 24.40 s | 45.8% | 416.6 / 404.6 MiB |
+
+| Warm workload | Snapshot load B → C | Scan B → C | NVD CVE retrieval B → C | Applicability B → C | HTML build B → C | Candidate mapping / independent discovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.081 → 0.072 s | 3.346 → 2.646 s | 0.369 → 0.431 s | 1.966 → 1.540 s | 5.890 → 6.019 s | 0.327 / 0.117 s |
+| 2 | 0.163 → 0.070 s | 6.368 → 4.360 s | 0.721 → 0.461 s | 3.434 → 2.745 s | 5.807 → 5.856 s | 0.642 / 0.126 s |
+| 10 | 0.898 → 0.074 s | 35.520 → 15.993 s | 3.617 → 0.441 s | 18.043 → 12.630 s | 5.987 → 6.174 s | 0.646 / 0.719 s |
+
+The warm runs for 1, 2 and 10 endpoints had 3/30, 24/60 and 224/300 in-memory query hits respectively. Valid SQLite CVE page reads fell from 33/58/290 to 30/30/30. Frozen request attempts were unchanged in each arm at 106/115/155 cold and 1/10/50 warm. The missing responses retained their errors and were eligible for retry. The simulator used no live network delay and fixed the historical KEV labels for coverage comparison. The production Lab separately records enrichment timing.
+
+The warm two-endpoint test missed the 30% end-to-end target. Report generation took 5.86 seconds, compared with 4.36 seconds for the CVE scan. Follow-up work should profile duplicate report construction and serialization on small assessments together with single-endpoint memory. Ten-device warm throughput met the target. Times from the earlier customer observation and the live run below refer to different inventory and cache conditions.
+
 ## Public source revisions
 
 | Provider | Evidence |
@@ -68,6 +91,24 @@ The full revisions and upstream response digests are recorded in the indexes. Pu
 2. Compute the export SHA-256 locally. Use `scripts/Refresh-AdvisorySnapshots.py --provider CVEDETAILS --authorized-export --archive <export> --sha256 <digest> --cache <local-cache> --output <authorized-snapshots>`. Keep these paths outside the repository and installer.
 3. Set `CSA_CVEDETAILS_SNAPSHOT_DIR` to that assessor-managed directory for Lab and restart. In Settings / Intelligence verify the revision, timestamp and scoped status. Test one authorized affected and one unaffected version plus missing or invalid data. Keep API credentials in the organization's approved secret store.
 4. Save aggregate test results and licence scope in the assessment record. Real integration acceptance follows an authorized export test. [CVEDetails API documentation](https://www.cvedetails.com/documentation/apis)
+
+## Installer and test evidence
+
+- Installer source on `main` is `c8830f7cb0e84fc9246fd6a3076c70a6ed780a00`. The archive contains `CSA-Lab-Setup.exe`, `SHA256SUMS.txt` and `BUILD-INFO.md`. The archive digest, installer hash, commit and product/file version 5.7.0.6 were checked independently. The installer was built at 09:34:28 Tallinn time on 18 December 2026 and Windows reported Authenticode `NotSigned`. The setup hash is `3f73276d53a4095c8c10c050aa11779842469f996e7c389800bdb487e65764e7`. [Installer ZIP](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415/artifacts/17204569839) · [Installer build](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415)
+- All seven applicable workflows passed on the installer source commit. The installer was run in the clean CI Windows runner and its installed executable was compared with the build SHA-256. The installed Lab exercised the Start Collector and browser Copy workflow. EXE, PowerShell and CMD each refused the runner's elevated context. [Lab build](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415) · [Collector build](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031566) · [Assessment Console](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031436) · [Windows Collector](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031402) · [Windows Live Smoke](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031551) · [Active Validation Contract](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031433) · [Unified Report](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031432)
+- Windows Python 3.12 CI passed 736/736 in each full-suite job, with zero failures and skips. The local Windows run before the last two Chrome tests passed 734/734. Linux Python 3.12 reported 659 passed, 77 skipped and zero failures. The Linux skips were Windows Collector and PowerShell integration, Windows filesystem/locking, CMS/Authenticode, enrollment, DPAPI, Windows serialization and process-tree tests. The full-suite logs had zero ResourceWarning or workflow warning records. Expected diagnostic logs accompany negative trust and timeout fixtures.
+- Windows PowerShell 5.1 passed all 119 Pester checks in CI and locally, plus 11/11 in the dedicated standard-user contract job. The exact registry sequence from the audit also passed three tests locally with garbage collection explicitly disabled. Evidence includes rejected hash and TLS pin mismatches, UTC certificate boundaries and interruption/retry checkpoints.
+- Synthetic reports with 1, 2, 10 and 100 endpoints were exercised in Edge at 1280, 1440, 1920 and 390 px and in print. The computed weights were 400/400/500/600/700 for body, sampled table cells, column headings, section headings and executive figures. Keyboard sorting, search, filters, stable row heights after expansion and remediation links passed. A separate generated report was checked for 1/1 and the duplicate-submission regression checked 2/3.
+- The exact portable Lab from the same CI build was used with a standard Windows user for three independent loopback assessments. The standalone EXE, PowerShell and CMD each produced an accepted, verified signed receipt and an offline HTML report with a valid SHA-256 integrity record. Verified manifests matched across all three for the Collector and profile/privacy policy. Changing a byte in the embedded EXE package was refused before collection. The subsequent original EXE succeeded. CI also covered expired invitation and changed download rejection.
+- The repository homepage README was verified against the exact installer link, SHA-256 and source revision after [README commit 2c0dbea](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/2c0dbea0e7d624345fab2117898fb7ed604e33d4).
+
+### Fresh one-endpoint LAB measurement
+
+The verified portable Lab completed a new local standard-user EXE submission and ran a live CVE job on the actual endpoint. The job reached its terminal state after **302.3 seconds wall time** with result **PARTIAL**. The aggregate audit recorded 231.19 seconds for scanning, 98.69 seconds for NVD CVE retrieval, 75.44 seconds waiting on the NVD rate limiter, 31 NVD requests, 30 response pages, one retry, three hits in the in-memory query cache and zero NVD provider errors. The enrichment stage reached its existing 60-second deadline. The result retained the partial state and coverage limits. All seven managed public feed refreshes succeeded in this packaged Lab session. The earlier approximately 186-second observation used a different inventory and cache state.
+
+The local loopback test requested cancellation during a second run and observed the `CANCELLED` state. Starting the assessment again reached `COMPLETED / PARTIAL` in 206 seconds and produced the verified HTML report while retaining its signed receipt. Checkpoint persistence during an interrupted product scan and retry selection were checked separately with deterministic provider fixtures. The two-device HOME/LAB test and Architect acceptance remain pending.
+
+The live bottlenecks are provider pacing and bounded enrichment. The next performance step is to profile NVD requests that still require public retrieval and preserve per-provider enrichment results on the deadline, then repeat the same fresh assessment conditions. This evidence leaves PERF-01 partial for the missed two-device target and the live enrichment limit.
 
 ## HOME/LAB live acceptance
 
