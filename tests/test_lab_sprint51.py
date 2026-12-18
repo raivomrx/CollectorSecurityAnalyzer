@@ -1012,6 +1012,24 @@ class UnifiedReportTests(Sprint5TestCase):
         )
         self.assertEqual(first_model["cve"]["primaryDisplay"], "NOT EVALUATED")
 
+    def test_report_counts_unique_assessed_devices_against_explicit_plan(self) -> None:
+        # The fixture package derives its device identity from the first 32 ID characters.
+        same_device = "SUB-" + "A" * 28
+        self._accept_and_analyze(same_device + "-01")
+        self._accept_and_analyze(same_device + "-02")
+        self._accept_and_analyze("SUB-ANOTHER-DEVICE")
+        renderer = UnifiedReportGenerator(self.storage)
+        assessment_id = self.assessment.assessment_id
+        model = renderer.build_model(assessment_id)
+        self.assertIsNone(model["assessment"]["expectedEndpoints"])
+        self.assertEqual(model["scope"]["endpointsAssessed"], 2)
+        self.assertEqual(model["scope"]["duplicateSubmissionCount"], 1)
+        self._write_lab_state(3)
+        html = renderer.generate(assessment_id).read_text(encoding="utf-8")
+        self.assertIn("<strong>2 / 3</strong>", html)
+        self.assertIn("2 of 3 planned endpoints assessed", html)
+        self.assertEqual(renderer.build_model(assessment_id)["scope"]["endpointsAssessed"], 2)
+
     def test_sprint52_report_preserves_endpoint_intelligence(self) -> None:
         """Real identities and version-bound intelligence reach the report."""
 

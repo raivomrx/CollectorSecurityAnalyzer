@@ -67,9 +67,22 @@ jobs:
       - name: Smoke test packaged Lab with isolated data
         shell: pwsh
         run: ./scripts/Invoke-CSALabSmoke.ps1
-      - name: Test packaged Start-only customer journey
+      - name: Install the exact candidate in the clean Windows runner
         shell: pwsh
-        run: python scripts/Test-PackagedCustomerJourney.py --executable dist/CSA-Lab/CSA-Lab.exe --output "$env:RUNNER_TEMP/csa-start-only" --execute --browser "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+        run: |
+          $installed = Join-Path $env:RUNNER_TEMP 'csa-installed'
+          $setup = (Get-Item -LiteralPath 'dist/installer/CSA-Lab-Setup.exe').FullName
+          $process = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$installed") -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath "$installed/CSA-Lab.exe" -PathType Leaf)) {
+            throw "Candidate installation failed ($($process.ExitCode))"
+          }
+          $expected = (Get-FileHash -LiteralPath 'dist/CSA-Lab/CSA-Lab.exe').Hash
+          if ((Get-FileHash -LiteralPath "$installed/CSA-Lab.exe").Hash -ne $expected) {
+            throw 'The installed Lab executable differs from the verified build'
+          }
+      - name: Test installed Start-only customer journey
+        shell: pwsh
+        run: python scripts/Test-PackagedCustomerJourney.py --executable "$env:RUNNER_TEMP/csa-installed/CSA-Lab.exe" --output "$env:RUNNER_TEMP/csa-start-only" --execute --browser "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
       - name: Record installer creation time
         shell: pwsh
         run: |

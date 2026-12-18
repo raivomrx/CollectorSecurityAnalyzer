@@ -7,11 +7,11 @@ import re
 from typing import Any
 
 from cve.cpe_resolver import ParsedCpe23, parse_cpe23_components
-from cve.cna_applicability import evaluate_nvd_cna_version
+from cve.cna_applicability import evaluate_cna_applicability, evaluate_nvd_cna_version
 from cve.environment import ARCH_KEYS, OS_KEYS, architecture_identity, environment_key, platform_matches, read_environment
 from cve.models import ApplicabilityStatus, CpeCandidate, CpeMatchStatus, CveRecord
 from software.models import SoftwareProduct
-from software.version import compare_applicability_versions, installed_version_evidence
+from software.version import VersionEvidence, compare_applicability_versions, installed_version_evidence
 
 ENVIRONMENT_COMPONENTS = {
     "update": ("Update", "OSUpdate", "CpeUpdate"),
@@ -23,8 +23,10 @@ OS_VERSION_KEYS = ("OSVersion", "OperatingSystemVersion", "operatingSystem.versi
 START = ("versionStartIncluding", "versionStartExcluding")
 END = ("versionEndIncluding", "versionEndExcluding")
 TEAMS_CLASSIC_VERSION = re.compile(r"1\.[0-9]{1,3}\.0{1,2}\.[0-9]{1,8}")
-CHROME_PLATFORM = re.compile(r"\bin Google Chrome (?:on|for) (Linux|Windows|macOS|Mac|Android|iOS|ChromeOS) (?:prior to|before)\b", re.I)
+CHROME_SCOPE = re.compile(r"\bin Google Chrome (?:on|for)\s+", re.I)
+CHROME_PLATFORM = re.compile(CHROME_SCOPE.pattern + r"(Linux|Windows|macOS|Mac|Android|iOS|ChromeOS) (?:prior to|before) ([0-9]+(?:\.[0-9]+){3})(?![\w-]|\.[0-9])", re.I)
 CHROME_LINUX_TOOLKIT = re.compile(r"\bin Linux Toolkit Theming in Google Chrome prior to\b", re.I)
+CHROME_UNPARSED_PLATFORM = re.compile(r"\b(?:on|for)\s+(?:Linux|Windows|macOS|Mac|Android|iOS|ChromeOS)\b", re.I)
 CHROME_RELEASE_REFERENCE = re.compile(r"https://chromereleases\.googleblog\.com/20[0-9]{2}/[0-9]{2}/[^?#]+\.html(?:[?#].*)?")
 
 
@@ -36,6 +38,7 @@ class EvaluationResult:
     matched_criteria: list[str]
     has_vulnerable_match: bool = False
     reason_code: str = "APPLICABILITY_INCOMPLETE"
+    version_constraints: tuple[dict[str, Any], ...] = ()
 
 
 def evaluate_applicability(
@@ -49,11 +52,12 @@ def evaluate_applicability(
 def evaluate_applicability_result(
     software: SoftwareProduct, cpe: CpeCandidate, cve: CveRecord,
     environment_data: dict[str, Any] | None = None,
+    *, version: VersionEvidence | None = None,
 ) -> EvaluationResult:
     identity = parse_cpe23_components(cpe.cpe_name)
     if cpe.deprecated or cpe.match_status in {CpeMatchStatus.AMBIGUOUS, CpeMatchStatus.NOT_FOUND} or cpe.confidence < 80 or identity is None:
         return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "CPE product identity is uncertain")
-    version = installed_version_evidence(software)
+    version = version or installed_version_evidence(software)
     if version.reason:
         return _unknown(version.reason, "Installed version evidence could not be established")
     if not cve.configurations:
@@ -61,46 +65,118 @@ def evaluate_applicability_result(
     if str(cve.vuln_status).casefold() == "rejected" or cve.cve_id == "UNKNOWN":
         return _unknown("APPLICABILITY_INCOMPLETE", "NVD record has no active CVE identity")
     result = _combine("OR", [
-        _evaluate_node(software, cpe, identity, cve, config, environment_data)
-        for config in cve.configurations
+        _evaluate_node(software, cpe, identity, cve, config, environment_data, version, (("OR", index),))
+        for index, config in enumerate(cve.configurations)
     ])
     if result.status == ApplicabilityStatus.AFFECTED and not result.has_vulnerable_match:
         return _unknown("APPLICABILITY_INCOMPLETE", "CVE configuration contains no confirmed vulnerable software criteria", result.matched_criteria)
-    if result.status != ApplicabilityStatus.NOT_AFFECTED and (platform := _chrome_cna_platform(software, identity, cve)):
-        observed = read_environment(environment_data, OS_KEYS)
-        matches = platform_matches(platform, observed, exact_product=True)
-        if matches is False:
-            return EvaluationResult(ApplicabilityStatus.NOT_AFFECTED,
-                f"The Chrome CNA scopes this advisory to {platform}, which the collected OS excludes",
-                90, result.matched_criteria, reason_code="PLATFORM_MISMATCH_CONFIRMED")
-        if matches is None:
-            return replace(_unknown("PLATFORM_UNKNOWN", f"The Chrome CNA requires {platform} platform evidence",
-                                    result.matched_criteria), has_vulnerable_match=result.has_vulnerable_match)
-        if result.status == ApplicabilityStatus.AFFECTED:
-            return replace(result, reason=f"{result.reason}. The Chrome CNA platform requirement ({platform}) matches")
+    if _is_chrome_cna(software, identity, cve):
+        return _chrome_scope(software, cve, version, read_environment(environment_data, OS_KEYS), result)
     return result
 
 
-def _chrome_cna_platform(software: SoftwareProduct, identity: ParsedCpe23, cve: CveRecord) -> str | None:
-    """Narrow a Chrome CPE result using an explicit scope in Google's advisory.
+def _is_chrome_cna(software: SoftwareProduct, identity: ParsedCpe23, cve: CveRecord) -> bool:
+    return ((identity.part, identity.vendor, identity.product) == ("a", "google", "chrome")
+            and software.product.casefold() == "google chrome"
+            and software.vendor.casefold() in {"google", "google llc", "google inc.", "google inc"}
+            and str(cve.source_identifier or "").casefold() == "chrome-cve-admin@google.com"
+            and any(CHROME_RELEASE_REFERENCE.fullmatch(url) for url in cve.references))
 
-    Google identifies Linux Toolkit Theming as a Linux component. Other component
-    labels carry no inferred platform. NVD still supplies the version bounds.
-    """
-    if ((identity.part, identity.vendor, identity.product) != ("a", "google", "chrome")
-            or software.product.casefold() != "google chrome"
-            or software.vendor.casefold() not in {"google", "google llc", "google inc.", "google inc"}
-            or str(cve.source_identifier or "").casefold() != "chrome-cve-admin@google.com"
-            or not any(CHROME_RELEASE_REFERENCE.fullmatch(url) for url in cve.references)):
+
+def _chrome_scope(software, cve, version, operating_system, result):
+    """Conjoin advisory scope with NVD evidence and retain source disagreements for review."""
+    def review(code, reason):
+        return replace(result, status=ApplicabilityStatus.NOT_EVALUATED, reason=reason,
+                       confidence=30, reason_code=code, has_vulnerable_match=True)
+
+    # A specific, structured OS witness has more weight than a wildcard CPE.
+    structured = any((cpe := parse_cpe23_components(criterion)) and
+                     (cpe.part == "o" or cpe.target_sw not in {"*", "-"})
+                     for criterion in result.matched_criteria)
+    cna = _chrome_structured_scope(software, cve, operating_system)
+    if cna:
+        status, reason, _ = cna
+        if status == ApplicabilityStatus.NOT_EVALUATED:
+            return result if result.status == ApplicabilityStatus.NOT_AFFECTED else review("CHROME_SCOPE_UNRESOLVED", reason)
+        if status == result.status:
+            return result
+        if status == ApplicabilityStatus.NOT_AFFECTED and result.status == ApplicabilityStatus.AFFECTED and not structured:
+            return replace(result, status=status, reason=reason, confidence=90,
+                           has_vulnerable_match=False, reason_code=reason.partition(":")[0] if ":" in reason else "CNA_EXPLICIT_EXCLUSION")
+        return review("CHROME_SOURCE_SCOPE_CONFLICT", "Structured Chrome CNA and NVD applicability differ")
+
+    clauses = list(CHROME_PLATFORM.finditer(cve.description))
+    hints = list(CHROME_SCOPE.finditer(cve.description))
+    remaining = CHROME_PLATFORM.sub("", cve.description)
+    if hints and (len(hints) != len(clauses) or CHROME_UNPARSED_PLATFORM.search(remaining)):
+        return result if result.status == ApplicabilityStatus.NOT_AFFECTED else review(
+            "CHROME_SCOPE_UNRESOLVED", "Chrome CNA description contains a platform clause with incomplete bounds")
+    toolkit = bool(CHROME_LINUX_TOOLKIT.search(cve.description))
+    if not clauses and not toolkit:
+        return result
+    scopes = [("macOS" if m[1].casefold() == "mac" else m[1], m[2]) for m in clauses]
+    if toolkit and not scopes:
+        scopes = [("Linux", None)]
+    for platform, bound in scopes:
+        if any(other.casefold() == platform.casefold() and limit != bound for other, limit in scopes):
+            return review("CHROME_SCOPE_UNRESOLVED", "Chrome CNA lists different bounds for the same platform")
+    matching = [(name, bound) for name, bound in scopes if platform_matches(name, operating_system, exact_product=True) is True]
+    if not matching and not operating_system and result.status != ApplicabilityStatus.NOT_AFFECTED:
+        return review("PLATFORM_UNKNOWN", "The Chrome CNA requires platform evidence")
+    if not matching:
+        if result.status == ApplicabilityStatus.NOT_AFFECTED:
+            return result
+        if any(platform_matches(name, operating_system, exact_product=True) is None for name, _ in scopes):
+            return review("PLATFORM_UNKNOWN", "The Chrome CNA requires platform evidence")
+        if structured:
+            return review("CHROME_SOURCE_SCOPE_CONFLICT", "Google's platform description conflicts with structured NVD evidence")
+        return replace(result, status=ApplicabilityStatus.NOT_AFFECTED,
+                       reason="The Chrome CNA advisory platforms exclude the collected OS", confidence=90,
+                       reason_code="PLATFORM_MISMATCH_CONFIRMED", has_vulnerable_match=False)
+    for name, bound in matching:
+        if bound is None:
+            if result.status != ApplicabilityStatus.AFFECTED:
+                return result
+            break
+        comparison = compare_applicability_versions(version.interpreted, bound, version.scheme)
+        if comparison.order is None:
+            return review("CHROME_SCOPE_UNRESOLVED", "Chrome CNA clause uses an incomparable version")
+        if comparison.order < 0:
+            if result.reason_code in {"VERSION_OUTSIDE_RANGE", "PLATFORM_MISMATCH_CONFIRMED"}:
+                return review("CHROME_SOURCE_SCOPE_CONFLICT", "Chrome CNA clause and structured NVD evidence differ")
+            break
+    else:
+        if structured and result.status == ApplicabilityStatus.AFFECTED:
+            return review("CHROME_SOURCE_SCOPE_CONFLICT", "Chrome CNA clause and structured NVD version bounds differ")
+        return replace(result, status=ApplicabilityStatus.NOT_AFFECTED, reason="Installed version is at or above the Chrome CNA platform bounds",
+                       confidence=90, reason_code="VERSION_OUTSIDE_RANGE", has_vulnerable_match=False)
+    if result.status == ApplicabilityStatus.AFFECTED:
+        return replace(result, reason=f"{result.reason}. The Chrome CNA platform requirement ({name}) matches")
+    return result
+
+
+def _chrome_structured_scope(software, cve, operating_system):
+    from cve.providers.cve_program import parse_cna_affected
+
+    items = [{**item, "vendor": software.normalized_vendor, "product": software.normalized_product}
+             for group in cve.affected if isinstance(group, dict) and group.get("source") == cve.source_identifier
+             for item in (group.get("affectedData") or []) if isinstance(item, dict)
+             and str(item.get("vendor", "")).casefold() == "google"
+             and str(item.get("product", "")).casefold() in {"chrome", "google chrome"}]
+    if not items or not any(item.get("platforms") for item in items):
         return None
-    if match := CHROME_PLATFORM.search(cve.description):
-        return "macOS" if match[1].casefold() == "mac" else match[1]
-    return "Linux" if CHROME_LINUX_TOOLKIT.search(cve.description) else None
+    if (any(item.get(field) for item in items for field in ("programFiles", "programRoutines", "cpes", "packageName", "packageURL"))
+            or any(not isinstance(item.get("platforms", []), list) or not all(isinstance(value, str) for value in item.get("platforms", [])) for item in items)):
+        return ApplicabilityStatus.NOT_EVALUATED, "Chrome CNA structured scope has additional conditions", 30
+    ranges = [replace(row, version_type="numeric" if row.version_type == "custom" else row.version_type,
+                      version="*" if row.version in {"0", "0.0.0", "0.0.0.0"} and (row.less_than or row.less_than_or_equal) else row.version)
+              for row in parse_cna_affected(items)]
+    return evaluate_cna_applicability(software, ranges, operating_system)
 
 
 def _evaluate_node(
     software: SoftwareProduct, cpe: CpeCandidate, identity: ParsedCpe23,
-    cve: CveRecord, node: Any, environment: dict[str, Any] | None,
+    cve: CveRecord, node: Any, environment: dict[str, Any] | None, version: VersionEvidence, path: tuple,
 ) -> EvaluationResult:
     if not isinstance(node, dict) or node.get("negate", False) is not False:
         return _unknown("APPLICABILITY_INCOMPLETE", "Invalid or negated NVD applicability node")
@@ -112,17 +188,18 @@ def _evaluate_node(
         values = node.get(key, [])
         if not isinstance(values, list):
             return _unknown("APPLICABILITY_INCOMPLETE", "Malformed NVD applicability criteria")
-        for value in values:
+        for index, value in enumerate(values):
+            branch = (*path, (operator, key, index))
             if key == "cpeMatch":
-                results.append(_evaluate_match(software, cpe, identity, cve, value, environment))
+                results.append(_evaluate_match(software, cpe, identity, cve, value, environment, version, branch))
             else:
-                results.append(_evaluate_node(software, cpe, identity, cve, value, environment))
+                results.append(_evaluate_node(software, cpe, identity, cve, value, environment, version, branch))
     return _combine(operator, results)
 
 
 def _evaluate_match(
     software: SoftwareProduct, cpe: CpeCandidate, identity: ParsedCpe23,
-    cve: CveRecord, match: Any, environment: dict[str, Any] | None,
+    cve: CveRecord, match: Any, environment: dict[str, Any] | None, evidence: VersionEvidence, path: tuple,
 ) -> EvaluationResult:
     if not isinstance(match, dict) or type(match.get("vulnerable")) is not bool:
         return _unknown("APPLICABILITY_INCOMPLETE", "Invalid NVD vulnerability criterion")
@@ -138,6 +215,7 @@ def _evaluate_match(
         if not platform:
             return _excluded("PLATFORM_MISMATCH_CONFIRMED", "Collected operating system excludes the required platform", criteria)
         installed, scheme = read_environment(environment, OS_VERSION_KEYS), "numeric"
+        version_source = "OPERATING_SYSTEM_VERSION"
     else:
         if parsed.part not in {"a", "o"} or any(value in {"*", "-"} for value in (parsed.vendor, parsed.product)):
             return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "CPE criterion has no concrete product identity", [criteria])
@@ -147,8 +225,8 @@ def _evaluate_match(
             if vulnerable:
                 return _excluded("PRODUCT_MISMATCH_CONFIRMED", "Vulnerable criterion describes a different product", criteria)
             return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "Prerequisite application is outside the evaluated product", [criteria])
-        evidence = installed_version_evidence(software)
         installed, scheme = evidence.interpreted, evidence.scheme
+        version_source = evidence.source
 
     exact = parsed.version
     if parsed.part == "o" and not vulnerable and exact == "-" and not any(key in match for key in (*START, *END)):
@@ -175,7 +253,14 @@ def _evaluate_match(
             status, reason, confidence = source_result
             version = EvaluationResult(status, reason, confidence, [criteria],
                 status == ApplicabilityStatus.AFFECTED, "CNA_STRUCTURED_VERSION")
-    return _combine("AND", [version, environment_result]) if environment_result else version
+    decision = _combine("AND", [version, environment_result]) if environment_result else version
+    constraint = dict(source="NVD", sourceIdentifier=cve.source_identifier, cpe=criteria, path=path,
+                      installedVersion=installed, versionScheme=scheme, versionSource=version_source,
+                      exactVersion=exact, vulnerable=vulnerable, reasonCode=decision.reason_code,
+                      bounds={key: match[key] for key in (*START, *END) if key in match})
+    if desktop_start:
+        constraint.update(derivedBoundSource="MICROSOFT_CNA")
+    return replace(decision, version_constraints=(constraint,))
 
 
 def _teams_windows_desktop_start(
@@ -303,10 +388,11 @@ def _evaluate_environment(
 def _combine(operator: str, results: list[EvaluationResult]) -> EvaluationResult:
     if not results:
         return _unknown("APPLICABILITY_INCOMPLETE", "NVD configuration has no evaluable criteria")
+    constraints = tuple(item for result in results for item in result.version_constraints)
     if operator == "AND":
         excluded = next((item for item in results if item.status == ApplicabilityStatus.NOT_AFFECTED), None)
         if excluded:
-            return excluded
+            return replace(excluded, version_constraints=constraints)
         unknown = next((item for item in results if item.status != ApplicabilityStatus.AFFECTED), None)
         if unknown:
             known_match = any(item.has_vulnerable_match for item in results)
@@ -315,7 +401,7 @@ def _combine(operator: str, results: list[EvaluationResult]) -> EvaluationResult
             )
             criteria = [criterion for item in results for criterion in item.matched_criteria] if known_match else unknown.matched_criteria
             return replace(_unknown(unknown.reason_code, f"AND constraint unresolved: {unknown.reason}", criteria),
-                           has_vulnerable_match=known_match and reviewable_constraint)
+                           has_vulnerable_match=known_match and reviewable_constraint, version_constraints=constraints)
         affected = results
     else:
         affected = [item for item in results if item.status == ApplicabilityStatus.AFFECTED and item.has_vulnerable_match]
@@ -323,14 +409,15 @@ def _combine(operator: str, results: list[EvaluationResult]) -> EvaluationResult
             unresolved = [item for item in results if item.status == ApplicabilityStatus.NOT_EVALUATED]
             unknown = next((item for item in unresolved if item.has_vulnerable_match), unresolved[0] if unresolved else None)
             if unknown:
-                return unknown
+                return replace(unknown, version_constraints=constraints)
             if all(item.status == ApplicabilityStatus.NOT_AFFECTED for item in results):
-                return results[0]
+                return replace(results[0], version_constraints=constraints)
             affected = [item for item in results if item.status == ApplicabilityStatus.AFFECTED]
     return EvaluationResult(
         ApplicabilityStatus.AFFECTED, affected[0].reason, 95,
         [criterion for item in affected for criterion in item.matched_criteria],
         any(item.has_vulnerable_match for item in affected), affected[0].reason_code,
+        constraints,
     )
 
 

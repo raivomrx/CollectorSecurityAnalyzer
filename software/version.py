@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from software.models import ParsedVersion
@@ -98,9 +99,9 @@ def compare_applicability_versions(left: Any, right: Any, scheme: str = "numeric
     if not isinstance(left, str) or not isinstance(right, str) or not left or not right:
         return VersionComparison(None, "VERSION_INCOMPARABLE")
     if scheme == "numeric":
-        if not _NUMERIC.fullmatch(left) or not _NUMERIC.fullmatch(right):
+        lhs, rhs = _numeric_parts(left), _numeric_parts(right)
+        if lhs is None or rhs is None:
             return VersionComparison(None, "VERSION_SCHEME_UNSUPPORTED")
-        lhs, rhs = (tuple(map(int, value.split("."))) for value in (left, right))
         mixed_build_width = (len(lhs) == 4) != (len(rhs) == 4)
         lhs, rhs = (parts + (0,) * (4 - len(parts)) for parts in (lhs, rhs))
         if mixed_build_width and lhs[:3] == rhs[:3] and lhs[3] != rhs[3]:
@@ -112,7 +113,16 @@ def compare_applicability_versions(left: Any, right: Any, scheme: str = "numeric
     return VersionComparison((lhs > rhs) - (lhs < rhs))
 
 
+@lru_cache(maxsize=16384)
+def _numeric_parts(value: str) -> tuple[int, ...] | None:
+    return tuple(map(int, value.split("."))) if _NUMERIC.fullmatch(value) else None
+
+
+@lru_cache(maxsize=4096)
 def _scheme_key(value: str, scheme: str) -> tuple | None:
+    if scheme == "pep440" and len(value) <= 128:
+        from software.ecosystem import pep440_version
+        return pep440_version(value)
     if scheme == "cpython" and (match := _CPYTHON.fullmatch(value)):
         return tuple(map(int, match[1].split("."))), {"a": 0, "b": 1, "rc": 2, None: 3}[match[2]], int(match[3] or 0)
     if scheme == "openssl" and (match := _OPENSSL.fullmatch(value)):

@@ -201,7 +201,7 @@ class TrustedNetworkAcceptance(launcher.LauncherCase):
     def test_wrong_pin_and_wrong_recipient_refuse_before_authorization(self):
         self.network.isolated_testing = True
         locator, secret = self._issue()
-        for field, value, expected in (("pin", "sha256:"+"0"*64, "CSA-TRUST-TLS"),
+        for field, value, expected in (("pin", "sha256:"+"0"*64, "CSA-TRUST-TLS_PIN_MISMATCH"),
                                       ("recipient", "ENDPOINT-FIXTURE-0002", "CSA-TRUST-RECIPIENT")):
             policy = json.loads(json.dumps(self.policy))
             if field == "pin":

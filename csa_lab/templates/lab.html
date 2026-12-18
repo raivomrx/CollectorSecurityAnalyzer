@@ -249,7 +249,7 @@
         <section data-panel="storage" class="hidden"><h3>Storage</h3><p>Assessment data is stored outside the installation directory with restricted access.</p></section>
         <section data-panel="network" class="hidden"><h3>Network</h3><p>CSA uses the interface and source subnet confirmed in each assessment.</p></section>
         <section data-panel="tls" class="hidden"><h3>TLS Certificate</h3><p>Generated assessment certificates are the current fallback. Collector identity validation is pinned and cannot be bypassed.</p></section>
-        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.0.5.1, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
+        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.0.6, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
         <section data-panel="distribution" class="hidden"><h3>Collector distribution</h3>
           <h4>Pilot readiness / Enroll trust</h4>
           <h4>Hindaja kinnitatud privaatne piloot — ADR 5682</h4>
@@ -309,6 +309,11 @@
         </section>
         <section data-panel="reporting" class="hidden"><h3>Reporting</h3><p>The unified self-contained HTML report is the primary output.</p></section>
         <section data-panel="nvd" class="hidden">
+          <h3>Public intelligence sources</h3>
+          <p id="intelligence-status" role="status"></p>
+          <label>Refresh interval in hours<input id="intelligence-hours" type="number" min="1" max="168" value="24"></label>
+          <div class="button-row"><button id="intelligence-refresh" type="button">Refresh intelligence</button><button id="intelligence-save" type="button">Save interval</button><button id="intelligence-cancel" type="button" disabled>Cancel refresh</button></div>
+          <div class="table-scroll"><table><thead><tr><th>Source</th><th>Status</th><th>Last successful data</th><th>Revision and scope</th></tr></thead><tbody id="intelligence-sources"></tbody></table></div>
           <h3>NVD vulnerability intelligence</h3>
           <p id="nvd-key-status" role="status">Loading configuration status…</p>
           <p>An optional NVD API key permits a higher request rate. CSA also works without a key.</p>

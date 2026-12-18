@@ -157,7 +157,7 @@ namespace CSA.Trust
 
         private static byte[] Request(string url, string method, Dictionary<string, object> body, string authorization, int maximum, string pin)
         {
-            bool wrongCertificate = false;
+            string certificateFailure = null;
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = method;
@@ -168,10 +168,12 @@ namespace CSA.Trust
             request.ReadWriteTimeout = 15000;
             request.ServerCertificateValidationCallback = (sender, certificate, chain, errors) => {
                 X509Certificate2 leaf = certificate as X509Certificate2;
-                bool accepted = leaf != null && Protocol.Digest(leaf.RawData) == pin
-                    && leaf.NotBefore <= DateTime.Now && leaf.NotAfter >= DateTime.Now;
-                if (!accepted) wrongCertificate = true;
-                return accepted;
+                DateTime now = DateTime.UtcNow;
+                if (leaf == null) certificateFailure = "CSA-TRUST-TLS";
+                else if (Protocol.Digest(leaf.RawData) != pin) certificateFailure = "CSA-TRUST-TLS_PIN_MISMATCH";
+                else if (now < leaf.NotBefore.ToUniversalTime()) certificateFailure = "CSA-TRUST-TLS_CERTIFICATE_NOT_YET_VALID";
+                else if (now > leaf.NotAfter.ToUniversalTime()) certificateFailure = "CSA-TRUST-TLS_CERTIFICATE_EXPIRED";
+                return certificateFailure == null;
             };
             if (authorization != null) request.Headers[HttpRequestHeader.Authorization] = authorization;
             byte[] payload = body == null ? new byte[0] : Encoding.UTF8.GetBytes(Protocol.Canonical(body));
@@ -194,7 +196,8 @@ namespace CSA.Trust
             catch (WebException error)
             {
                 if (error.Response != null) error.Response.Dispose();
-                if (wrongCertificate || error.Status == WebExceptionStatus.TrustFailure || error.Status == WebExceptionStatus.SecureChannelFailure)
+                if (certificateFailure != null) throw new TrustFailure(certificateFailure);
+                if (error.Status == WebExceptionStatus.TrustFailure || error.Status == WebExceptionStatus.SecureChannelFailure)
                     throw new TrustFailure("CSA-TRUST-TLS");
                 if (Interlocked.CompareExchange(ref timedOut, 0, 0) != 0 || error.Status == WebExceptionStatus.Timeout || error.Status == WebExceptionStatus.ConnectFailure
                     || error.Status == WebExceptionStatus.ConnectionClosed || error.Status == WebExceptionStatus.ReceiveFailure

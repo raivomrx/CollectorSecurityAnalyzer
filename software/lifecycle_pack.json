@@ -1,8 +1,14 @@
 {
   "schemaVersion": "1.0",
-  "dataVersion": "CSA-LIFECYCLE-2026.08.1",
+  "dataVersion": "CSA-LIFECYCLE-2026.12.1",
   "nearingEndOfSupportDays": 180,
   "entries": [
+    {"vendor": "Microsoft", "product": "PowerShell", "releaseLine": "7.6", "endOfSupportDate": "2028-11-14", "source": "https://learn.microsoft.com/lifecycle/products/powershell", "confidence": 100},
+    {"vendor": "Microsoft", "product": "PowerShell", "releaseLine": "7.5", "endOfSupportDate": "2026-11-10", "source": "https://learn.microsoft.com/lifecycle/products/powershell", "confidence": 100},
+    {"vendor": "Microsoft", "product": "PowerShell", "releaseLine": "7.4", "endOfSupportDate": "2026-11-10", "source": "https://learn.microsoft.com/lifecycle/products/powershell", "confidence": 100},
+    {"vendor": "Microsoft", "product": "PowerShell", "releaseLine": "7.3", "endOfSupportDate": "2024-05-08", "source": "https://learn.microsoft.com/lifecycle/products/powershell", "confidence": 100},
+    {"vendor": "Microsoft", "product": "PowerShell", "releaseLine": "7.2", "endOfSupportDate": "2024-11-08", "source": "https://learn.microsoft.com/lifecycle/products/powershell", "confidence": 100},
+    {"vendor": "Python", "product": "Python", "releaseLine": "3.9", "endOfSupportDate": "2025-10-31", "source": "https://www.python.org/downloads/release/python-3925/", "confidence": 95},
     {"vendor": "Microsoft", "product": "Windows 10", "majorVersion": "10", "endOfSupportDate": "2025-10-14", "source": "https://learn.microsoft.com/lifecycle/products/windows-10-home-and-pro", "confidence": 100},
     {"vendor": "Microsoft", "product": "Windows 11", "supportStatus": "NOT_EVALUATED", "source": "https://learn.microsoft.com/lifecycle/products/windows-11-home-and-pro", "confidence": 80},
     {"vendor": "Microsoft", "product": "Windows Server", "supportStatus": "NOT_EVALUATED", "source": "https://learn.microsoft.com/lifecycle/", "confidence": 70},

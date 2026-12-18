@@ -174,6 +174,12 @@ class LifecycleRepository:
 
 
 def _matches_product(software: SoftwareProduct, entry: dict[str, Any]) -> bool:
+    if entry.get("product") == "Python":
+        return (software.vendor.casefold() == "python software foundation"
+                and re.fullmatch(r"Python 3\.\d+\.\d+ \((?:32-bit|64-bit|ARM64)\)", software.product, re.I) is not None)
+    if entry.get("product") == "PowerShell":
+        return (software.vendor.casefold() in {"microsoft", "microsoft corporation"}
+                and re.fullmatch(r"PowerShell(?: 7(?:\.\d+){0,2})?(?:[- ](?:x64|x86|arm64))?", software.product, re.I) is not None)
     return (
         _key(software.normalized_vendor) == _key(str(entry.get("vendor", "")))
         and _key(software.normalized_product)
@@ -182,6 +188,11 @@ def _matches_product(software: SoftwareProduct, entry: dict[str, Any]) -> bool:
 
 
 def _matches_version(software: SoftwareProduct, entry: dict[str, Any]) -> bool:
+    if branch := entry.get("releaseLine"):
+        evidence = installed_version_evidence(software)
+        version = evidence.interpreted
+        return not evidence.reason and bool(version and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version)
+                                            and ".".join(version.split(".")[:2]) == branch)
     major = str(entry.get("majorVersion", "")).strip()
     if not major:
         return True

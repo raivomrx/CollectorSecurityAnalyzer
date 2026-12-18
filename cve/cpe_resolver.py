@@ -9,6 +9,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -452,7 +453,11 @@ def parse_cpe23(cpe_name: str) -> tuple[str, str, str | None]:
 
 def parse_cpe23_components(cpe_name: str) -> ParsedCpe23 | None:
     """Parse a CPE 2.3 well-formed name into all 11 components."""
+    return _parse_cpe23_text(cpe_name) if isinstance(cpe_name, str) else None
 
+
+@lru_cache(maxsize=16384)
+def _parse_cpe23_text(cpe_name: str) -> ParsedCpe23 | None:
     parts = _split_cpe23(cpe_name)
     if parts is None or len(parts) != 13:
         return None

@@ -6,6 +6,7 @@ import re
 from cve.environment import architecture_identity, os_identity
 from cve.vendor_identity import registration_family
 from software.dotnet_releases import SDK_TITLE
+from software.ecosystem import CATALOG, VERSION_SCHEMES, exact_package_url
 from software.models import SoftwareProduct
 from software.package_identity import DOTNET_TITLE
 from software.version import VersionEvidence, installed_version_evidence
@@ -37,6 +38,7 @@ NUGET_RUNTIME_PACKAGES = {
     f"{name}.win-{arch}".casefold(): (family, arch)
     for family, name in _DOTNET_PACKAGES.items() for arch in ("x86", "x64", "arm64")
 }
+PACKAGE_KEYS = frozenset({*NUGET_RUNTIME_PACKAGES, *(f"{ecosystem}:{name}" for ecosystem, names in CATALOG.items() for name in names)})
 _ASPNET = re.compile(r"microsoft asp\.net core (?P<release>[0-9]+\.[0-9]+\.[0-9]+) - shared framework \((?P<arch>x64|x86|arm64)\)", re.I)
 _VC_REDIST = re.compile(r"microsoft visual c\+\+ (?P<years>20[0-9]{2}(?:-20[0-9]{2})?) redistributable \((?P<arch>x86|x64|arm64)\)(?: - [0-9.]+)?", re.I)
 _VC_UNIFIED = frozenset({"2015", "2017", "2019", "2022", "2015-2019", "2015-2022", "2015-2026"})
@@ -69,6 +71,13 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
     """Recognize a Windows installation from its publisher and exact registration."""
     os = os_identity(operating_system)
     if not os or os[0] != "windows" or not operating_system:
+        return None
+    if software.source == "PACKAGE_MANIFEST" and software.scope in {"MACHINE", "USER"}:
+        observation = software.normalization_trace.get("packageObservation", {})
+        if package := exact_package_url(observation.get("url"), software.version, software.product):
+            key, ecosystem = package
+            return DiscoveryIdentity(ecosystem, VersionEvidence(software.version, software.version,
+                VERSION_SCHEMES[ecosystem], "PACKAGE_MANIFEST_PURL"), architecture_identity(software.architecture), operating_system, key)
         return None
     if (software.source, software.scope) not in {
         ("HKLM_UNINSTALL", "MACHINE"), ("HKLM_WOW6432_UNINSTALL", "MACHINE"),

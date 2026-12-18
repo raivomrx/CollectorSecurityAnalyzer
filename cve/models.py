@@ -118,6 +118,7 @@ class CveAssessment:
     reason_code: str | None = None
     operating_system: str | None = None
     discovery_evidence: list[dict[str, Any]] = field(default_factory=list)
+    version_constraints: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(slots=True)

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from software.identity import installation_key
+from software.ecosystem import exact_package_url
 from software.models import SoftwareInventory, SoftwareProduct
 from software.normalizer import DEFAULT_UNKNOWN_PRODUCTS_PATH, normalize_software
 from software.scope import classify_components
@@ -58,7 +59,7 @@ def _from_mapping(
 ) -> SoftwareProduct:
     """Create a normalized software product from a mapping."""
 
-    return normalize_software(
+    product = normalize_software(
         vendor=item.get(
             "publisher",
             item.get(
@@ -91,6 +92,17 @@ def _from_mapping(
         uninstall_key=item.get("uninstallKey", item.get("UninstallKey")),
         unknown_products_path=unknown_products_path,
     )
+    if product.source == "PACKAGE_MANIFEST" and product.scope in {"MACHINE", "USER"}:
+        identity = exact_package_url(item.get("packageUrl"), product.version, product.product)
+        if identity:
+            key, ecosystem = identity
+            product.normalization_trace["packageObservation"] = {"url": item["packageUrl"], "key": key, "ecosystem": ecosystem}
+            product.normalized_vendor = ecosystem
+            product.normalized_product = key.split(":", 1)[1]
+            product.discovery_eligible = True
+            product.confidence = 100
+            product.identity_source = "PACKAGE_MANIFEST_PURL"
+    return product
 
 
 def _reconcile(observations):

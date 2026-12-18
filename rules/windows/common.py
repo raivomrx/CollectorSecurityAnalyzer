@@ -40,7 +40,7 @@ class SettingRuleSpec:
     approved_remote_products: bool = False
 
 
-def create_setting_rule(spec: SettingRuleSpec) -> type[BaseRule]:
+def create_setting_rule(spec: SettingRuleSpec, *, module: str = __name__) -> type[BaseRule]:
     """Create a concrete BaseRule subclass for one Windows evidence setting."""
 
     class WindowsSettingRule(BaseRule):
@@ -141,6 +141,7 @@ def create_setting_rule(spec: SettingRuleSpec) -> type[BaseRule]:
     WindowsSettingRule.__name__ = _class_name(spec.rule_id)
     WindowsSettingRule.__qualname__ = WindowsSettingRule.__name__
     setattr(WindowsSettingRule, "spec", spec)
+    WindowsSettingRule.__module__ = module
     return WindowsSettingRule
 
 

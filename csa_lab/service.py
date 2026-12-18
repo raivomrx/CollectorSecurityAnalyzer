@@ -102,11 +102,14 @@ class LabApplicationService:
         self._cve_started: dict[str, float] = {}
         self._cve_lock = threading.RLock()
         self._cve_persisted = {}
+        from cve.intelligence_refresh import IntelligenceRefresh
+        self.intelligence = IntelligenceRefresh(root.parent / "intelligence")
+        self.automatic_intelligence = False
         self._lock = threading.RLock()
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.0.5.1", "processId": os.getpid()},
+            {"version": "5.7.0.6", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -114,6 +117,20 @@ class LabApplicationService:
     def nvd_settings(self) -> dict:
         """Return configuration presence, never the stored credential."""
         return NvdSecretStore(self.storage.root.parent).status()
+
+    def intelligence_status(self) -> dict:
+        return self.intelligence.status(authorized_directory=os.environ.get("CSA_CVEDETAILS_SNAPSHOT_DIR"))
+
+    def configure_intelligence(self, action, interval=None) -> dict:
+        if action == "refresh":
+            self.intelligence.start(force=True)
+        elif action == "save":
+            self.intelligence.configure(interval)
+        elif action == "cancel":
+            self.intelligence.stop()
+        else:
+            raise ValueError("Unknown intelligence settings action")
+        return self.intelligence_status()
 
     def configure_nvd(self, action: str, key: str | None = None) -> dict:
         store = NvdSecretStore(self.storage.root.parent)
@@ -883,112 +900,128 @@ class LabApplicationService:
         failed = 0
         not_evaluated = 0
         endpoint_total = len(latest)
-        for endpoint_index, endpoint in enumerate(latest, start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                raise CveScanCancelled("CVE scan cancelled")
-            submission_id = str(endpoint["submissionId"])
+        from analyzer import AssessmentIntelligence
+        from cve.intelligence_refresh import KEV_FILE, LIFECYCLE_FILE
 
-            def endpoint_progress(
-                details: dict[str, Any],
-                *,
-                current_index: int = endpoint_index,
-                current_submission: str = submission_id,
-            ) -> None:
-                products_total = int(details.get("products_total", 0) or 0)
-                products_processed = int(
-                    details.get("products_processed", 0) or 0
-                )
-                product_fraction = (
-                    min(products_processed / products_total, 1.0)
-                    if products_total
-                    else 0.0
-                )
-                phase = str(details.get("phase", "SCANNING"))
-                cves_total = int(details.get("cves_total", 0) or 0)
-                cves_processed = int(
-                    details.get("cves_processed", 0) or 0
-                )
-                if phase == "ENRICHING":
-                    enrichment_fraction = (
-                        min(cves_processed / cves_total, 1.0)
-                        if cves_total
-                        else 1.0
+        directory = self.intelligence.snapshot_directory()
+        if self.automatic_intelligence:
+            self.intelligence.start()
+        api_key = NvdSecretStore(self.storage.root.parent).load()
+        timers: dict[str, float] = {}
+        started = time.perf_counter()
+        with AssessmentIntelligence(directory, lifecycle_snapshot=directory / LIFECYCLE_FILE,
+                                    kev_snapshot=directory / KEV_FILE) as scan_resources:
+            for endpoint_index, endpoint in enumerate(latest, start=1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CveScanCancelled("CVE scan cancelled")
+                submission_id = str(endpoint["submissionId"])
+
+                def endpoint_progress(
+                    details: dict[str, Any],
+                    *,
+                    current_index: int = endpoint_index,
+                    current_submission: str = submission_id,
+                ) -> None:
+                    products_total = int(details.get("products_total", 0) or 0)
+                    products_processed = int(
+                        details.get("products_processed", 0) or 0
                     )
-                    endpoint_fraction = 0.7 + 0.29 * enrichment_fraction
-                elif phase == "FINALIZING":
-                    endpoint_fraction = 0.99
-                else:
-                    endpoint_fraction = 0.7 * product_fraction
-                overall = min(
-                    99,
-                    int(
-                        (
-                            (current_index - 1 + endpoint_fraction)
-                            / endpoint_total
+                    product_fraction = (
+                        min(products_processed / products_total, 1.0)
+                        if products_total
+                        else 0.0
+                    )
+                    phase = str(details.get("phase", "SCANNING"))
+                    cves_total = int(details.get("cves_total", 0) or 0)
+                    cves_processed = int(
+                        details.get("cves_processed", 0) or 0
+                    )
+                    if phase == "ENRICHING":
+                        enrichment_fraction = (
+                            min(cves_processed / cves_total, 1.0)
+                            if cves_total
+                            else 1.0
                         )
-                        * 100
-                    ),
-                )
+                        endpoint_fraction = 0.7 + 0.29 * enrichment_fraction
+                    elif phase == "FINALIZING":
+                        endpoint_fraction = 0.99
+                    else:
+                        endpoint_fraction = 0.7 * product_fraction
+                    overall = min(
+                        99,
+                        int(
+                            (
+                                (current_index - 1 + endpoint_fraction)
+                                / endpoint_total
+                            )
+                            * 100
+                        ),
+                    )
+                    _emit_progress(
+                        progress_callback,
+                        {
+                            "state": "RUNNING",
+                            "phase": phase,
+                            "percent": overall,
+                            "endpointIndex": current_index,
+                            "endpointTotal": endpoint_total,
+                            "submissionId": current_submission,
+                            "productsProcessed": products_processed,
+                            "productsTotal": products_total,
+                            "currentProduct": str(
+                                details.get("current_product", "")
+                            ),
+                            "currentVersion": str(
+                                details.get("current_version", "")
+                            ),
+                            "cvesProcessed": cves_processed,
+                            "cvesTotal": cves_total,
+                            "currentCve": str(
+                                details.get("current_cve", "")
+                            ),
+                            "provider": str(details.get("provider", "")),
+                            "waitSeconds": float(details.get("wait_seconds", 0) or 0),
+                            "retryAttempt": int(details.get("retry_attempt", 0) or 0),
+                            "productRemainingSeconds": float(details.get("product_remaining_seconds",0) or 0),
+                        },
+                    )
+
                 _emit_progress(
                     progress_callback,
                     {
                         "state": "RUNNING",
-                        "phase": phase,
-                        "percent": overall,
-                        "endpointIndex": current_index,
+                        "phase": "PREPARING_ENDPOINT",
+                        "percent": int(((endpoint_index - 1) / endpoint_total) * 100),
+                        "endpointIndex": endpoint_index,
                         "endpointTotal": endpoint_total,
-                        "submissionId": current_submission,
-                        "productsProcessed": products_processed,
-                        "productsTotal": products_total,
-                        "currentProduct": str(
-                            details.get("current_product", "")
-                        ),
-                        "currentVersion": str(
-                            details.get("current_version", "")
-                        ),
-                        "cvesProcessed": cves_processed,
-                        "cvesTotal": cves_total,
-                        "currentCve": str(
-                            details.get("current_cve", "")
-                        ),
-                        "provider": str(details.get("provider", "")),
-                        "waitSeconds": float(details.get("wait_seconds", 0) or 0),
-                        "retryAttempt": int(details.get("retry_attempt", 0) or 0),
-                        "productRemainingSeconds": float(details.get("product_remaining_seconds",0) or 0),
+                        "submissionId": submission_id,
+                        "productsProcessed": 0,
+                        "productsTotal": 0,
+                        "currentProduct": "",
+                        "currentVersion": "",
                     },
                 )
-
-            _emit_progress(
-                progress_callback,
-                {
-                    "state": "RUNNING",
-                    "phase": "PREPARING_ENDPOINT",
-                    "percent": int(((endpoint_index - 1) / endpoint_total) * 100),
-                    "endpointIndex": endpoint_index,
-                    "endpointTotal": endpoint_total,
-                    "submissionId": submission_id,
-                    "productsProcessed": 0,
-                    "productsTotal": 0,
-                    "currentProduct": "",
-                    "currentVersion": "",
-                },
-            )
-            result = pipeline.retry_analysis(
-                assessment_id,
-                submission_id,
-                run_cve=True,
-                cve_progress_callback=endpoint_progress,
-                nvd_api_key=NvdSecretStore(self.storage.root.parent).load(),
-                cve_cancel_event=cancel_event,
-            )
-            if result.cve_analysis_status == "COMPLETE":
-                completed += 1
-            elif result.cve_analysis_status == "PARTIAL":
-                partial += 1
-            elif result.cve_analysis_status == "NOT_EVALUATED":
-                not_evaluated += 1
-            else:
-                failed += 1
+                result = pipeline.retry_analysis(
+                    assessment_id,
+                    submission_id,
+                    run_cve=True,
+                    cve_progress_callback=endpoint_progress,
+                    nvd_api_key=api_key,
+                    cve_session=scan_resources,
+                    cve_cancel_event=cancel_event,
+                )
+                for key, value in result.cve_summary.get("telemetry", {}).items():
+                    if type(value) in {int, float} and (key.endswith("Seconds") or key.startswith(
+                            ("nvd", "cpeCache", "cveCache", "publicQuery", "remoteCve", "remoteCpe", "providerErrors"))):
+                        timers[key] = timers.get(key, 0) + value
+                if result.cve_analysis_status == "COMPLETE":
+                    completed += 1
+                elif result.cve_analysis_status == "PARTIAL":
+                    partial += 1
+                elif result.cve_analysis_status == "NOT_EVALUATED":
+                    not_evaluated += 1
+                else:
+                    failed += 1
         audit.append(
             "assessment_cve_analysis_completed",
             {
@@ -997,6 +1030,7 @@ class LabApplicationService:
                 "partial": partial,
                 "failed": failed,
                 "notEvaluated": not_evaluated,
+                "telemetry": {**timers, "totalSeconds": round(time.perf_counter() - started, 3)},
             },
         )
         if state.report_path:
@@ -1326,7 +1360,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.0.5.1",
+            "applicationVersion": "5.7.0.6",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,
@@ -1439,6 +1473,7 @@ class LabApplicationService:
     def shutdown(self) -> None:
         """Stop all in-process listeners and remove temporary firewall rules."""
 
+        self.intelligence.stop()
         with self._lock:
             for assessment_id in list(self._servers):
                 state = self.load_state(assessment_id)

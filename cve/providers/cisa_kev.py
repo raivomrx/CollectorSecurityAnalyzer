@@ -51,6 +51,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
         session: requests.Session | None = None,
         cache_path: str | Path = DEFAULT_KEV_CACHE_PATH,
         timeout: int = 30,
+        offline_only: bool = False,
     ) -> None:
         """Create a CISA KEV provider."""
 
@@ -61,6 +62,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
         self.session = session or requests.Session()
         self.cache_path = Path(cache_path)
         self.timeout = timeout
+        self.offline_only = offline_only
         self._catalog: KevCatalog | None = None
         self._status = ProviderStatus(self.name, enabled, False, False, 0, None)
 
@@ -127,6 +129,13 @@ class CisaKevProvider(VulnerabilityDataProvider):
         cached = self._read_cache()
         if cached and not _is_expired(cached.get("cached_at"), self.cache_ttl_hours):
             self._catalog = self._parse_catalog(cached.get("data", {}), used_stale_cache=False)
+            return self._catalog
+        if self.offline_only:
+            if cached and self.allow_stale_cache:
+                self._catalog = self._parse_catalog(cached.get("data", {}), used_stale_cache=True)
+                self._catalog.warnings.append("Using stale CISA KEV cache")
+            else:
+                self._catalog = KevCatalog({}, False, False, ["Pinned KEV snapshot unavailable"])
             return self._catalog
 
         try:

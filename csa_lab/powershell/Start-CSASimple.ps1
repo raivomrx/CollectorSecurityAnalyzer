@@ -22,15 +22,24 @@ using System.Security.Cryptography.X509Certificates;
 using System.Diagnostics;
 public static class CSASimpleTransport {
     public static string Correlation = "", Reason = "", Stage = "CONNECTION_TLS";
+    public static string CertificateFailure(X509Certificate certificate, string pin, DateTime utcNow) {
+        if (certificate == null) return "TLS_CERTIFICATE_MISSING";
+        using (SHA256 hash=SHA256.Create()) {
+            string actual="sha256:"+BitConverter.ToString(hash.ComputeHash(certificate.GetRawCertData())).Replace("-", "").ToLowerInvariant();
+            if (actual!=pin) return "TLS_PIN_MISMATCH";
+        }
+        using (X509Certificate2 cert=new X509Certificate2(certificate)) {
+            if (utcNow < cert.NotBefore.ToUniversalTime()) return "TLS_CERTIFICATE_NOT_YET_VALID";
+            if (utcNow > cert.NotAfter.ToUniversalTime()) return "TLS_CERTIFICATE_EXPIRED";
+        }
+        return "";
+    }
     public static void Report(string url,string pin,byte[] body) {
         try {
             HttpWebRequest request=(HttpWebRequest)WebRequest.Create(url);
             request.Method="POST";request.ContentType="application/json";request.ContentLength=body.Length;
             request.Timeout=3000;request.ReadWriteTimeout=3000;request.AllowAutoRedirect=false;request.KeepAlive=false;
-            request.ServerCertificateValidationCallback=(s,c,ch,e)=>{
-                if(c==null)return false;
-                using(SHA256 h=SHA256.Create())return "sha256:"+BitConverter.ToString(h.ComputeHash(c.GetRawCertData())).Replace("-", "").ToLowerInvariant()==pin;
-            };
+            request.ServerCertificateValidationCallback=(s,c,ch,e)=>CertificateFailure(c,pin,DateTime.UtcNow)=="";
             using(Stream stream=request.GetRequestStream())stream.Write(body,0,body.Length);
             using(WebResponse response=request.GetResponse()){}
             request.Abort();
@@ -41,17 +50,8 @@ public static class CSASimpleTransport {
         request.AllowAutoRedirect = false; request.Timeout = 15000; request.ReadWriteTimeout = 10000;
         request.KeepAlive = false;
         request.ServerCertificateValidationCallback = (sender, certificate, chain, errors) => {
-            if (certificate == null) { Reason="TLS_CERTIFICATE_MISSING"; return false; }
-            using (SHA256 hash=SHA256.Create()) {
-                string actual="sha256:"+BitConverter.ToString(hash.ComputeHash(certificate.GetRawCertData())).Replace("-", "").ToLowerInvariant();
-                if (actual!=pin) { Reason="TLS_PIN_MISMATCH"; return false; }
-            }
-            using (X509Certificate2 cert=new X509Certificate2(certificate)) {
-                if (DateTime.UtcNow < cert.NotBefore.ToUniversalTime() || DateTime.UtcNow > cert.NotAfter.ToUniversalTime()) {
-                    Reason="TLS_CERTIFICATE_EXPIRED"; return false;
-                }
-            }
-            return true;
+            Reason=CertificateFailure(certificate,pin,DateTime.UtcNow);
+            return Reason=="";
         };
         try {
             using (HttpWebResponse response=(HttpWebResponse)request.GetResponse()) {
@@ -166,7 +166,14 @@ public static class CSASimpleTransport {
         if([CSASimpleTransport]::Reason){$code='CSA-JOIN-'+[CSASimpleTransport]::Reason}
         $correlation=[CSASimpleTransport]::Correlation
     } else {$correlation=''}
-    [Console]::Error.WriteLine(($code+'; stage='+$stage+'; correlation='+$correlation+'. Contact the assessor. Windows security controls remain enforced.'))
+    $nextStep=switch($code) {
+        'CSA-JOIN-TLS_CERTIFICATE_NOT_YET_VALID' { 'Check your device date, time and time zone, then contact the assessor.' }
+        'CSA-JOIN-TLS_CERTIFICATE_EXPIRED' { 'Check your device time and ask the assessor to verify the Lab certificate expiry.' }
+        'CSA-JOIN-TRUST-TLS_CERTIFICATE_NOT_YET_VALID' { 'Check your device date, time and time zone, then contact the assessor.' }
+        'CSA-JOIN-TRUST-TLS_CERTIFICATE_EXPIRED' { 'Check your device time and ask the assessor to verify the Lab certificate expiry.' }
+        default { 'Contact the assessor. Windows security controls remain enforced.' }
+    }
+    [Console]::Error.WriteLine(($code+'; stage='+$stage+'; correlation='+$correlation+'. '+$nextStep))
     if('CSASimpleTransport' -as [type]) {
         $diagnostic=@{stage=$stage;code=$code;correlationId=$correlation} | ConvertTo-Json -Compress
         [CSASimpleTransport]::Report($Origin+'/api/v1/pilot-launch/'+$LaunchId+'/diagnostic',$TlsPin,[Text.Encoding]::UTF8.GetBytes($diagnostic))

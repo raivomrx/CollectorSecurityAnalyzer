@@ -167,6 +167,7 @@ class ConsoleAnalysisPipeline:
         cve_progress_callback: Callable[[dict], None] | None = None,
         nvd_api_key: str | None = None,
         cve_cancel_event: Event | None = None,
+        cve_session=None,
     ) -> EndpointAnalysis:
         """Rerun analysis and persist failure after any pipeline exception."""
 
@@ -178,6 +179,7 @@ class ConsoleAnalysisPipeline:
                 cve_progress_callback=cve_progress_callback,
                 nvd_api_key=nvd_api_key,
                 cve_cancel_event=cve_cancel_event,
+                **({"cve_session": cve_session} if cve_session is not None else {}),
             )
         except CveScanCancelled:
             if run_cve:
@@ -197,6 +199,7 @@ class ConsoleAnalysisPipeline:
         cve_progress_callback: Callable[[dict], None] | None = None,
         nvd_api_key: str | None = None,
         cve_cancel_event: Event | None = None,
+        cve_session=None,
     ) -> EndpointAnalysis:
         """Implement endpoint reanalysis after accepted evidence validation."""
 
@@ -265,6 +268,7 @@ class ConsoleAnalysisPipeline:
                 cve_progress_callback=cve_progress_callback,
                 nvd_api_key=nvd_api_key,
                 cve_cancel_event=cve_cancel_event,
+                **({"cve_session": cve_session} if cve_session is not None else {}),
             )
         except CveScanCancelled:
             if run_cve:
@@ -333,7 +337,7 @@ class ConsoleAnalysisPipeline:
                     }
                 )
             ),
-            analysis_engine_version="CSA-5.7.0.5.1",
+            analysis_engine_version="CSA-5.7.0.6",
             cve_analysis_status=str(
                 cve_metadata.get("status", "NOT_PERFORMED")
             ),

@@ -97,6 +97,7 @@ def analyze_file(
     cve_progress_callback: Callable[[dict[str, Any]], None] | None = None,
     nvd_api_key: str | None = None,
     cve_cancel_event: Event | None = None,
+    cve_session: AssessmentIntelligence | None = None,
 ) -> tuple[list[AuditFinding], int, SoftwareInventory, Path]:
     """Analyze a collector JSON file and generate an HTML report."""
 
@@ -137,6 +138,7 @@ def analyze_file(
         api_key=nvd_api_key,
         cancel_event=cve_cancel_event,
         checkpoint_path=(Path(output_dir)/f"{input_path.stem}.cve-checkpoint.json") if output_dir is not None else None,
+        cve_session=cve_session,
     )
     partial_cancel = bool(context.cve_summary and context.cve_summary.telemetry.get("cancelled"))
     if cve_cancel_event is not None and cve_cancel_event.is_set() and context.cve_summary is not None:
@@ -167,6 +169,7 @@ def analyze_file(
             cvelist_path=cvelist_path,
             progress_callback=cve_progress_callback,
             cancel_event=cve_cancel_event,
+            cve_session=cve_session,
         )
     except CveScanCancelled:
         if context.cve_summary is None:raise
@@ -188,7 +191,7 @@ def analyze_file(
         ),
     )
     if analysis_metadata is not None:
-        analysis_metadata.update(_cve_analysis_metadata(context))
+        analysis_metadata.update(_cve_analysis_metadata(context, cve_session=cve_session))
     findings: list[Finding] = []
 
     for rule in registry.get_enabled():
@@ -267,6 +270,7 @@ def analyze_file(
 
 def _cve_analysis_metadata(
     context: AnalysisContext,
+    *, cve_session: AssessmentIntelligence | None = None,
 ) -> dict[str, Any]:
     """Build a JSON-safe CVE lifecycle and metric summary."""
 
@@ -283,7 +287,7 @@ def _cve_analysis_metadata(
             for item in context.software_inventory.products
         }
     )
-    lifecycle_repository = LifecycleRepository()
+    lifecycle_repository = LifecycleRepository(vendor_snapshot=cve_session.lifecycle_snapshot if cve_session else None)
     lifecycle_results = lifecycle_repository.assess_inventory(
         context.software_inventory.products
     )
@@ -546,6 +550,7 @@ def _software_results(
                     "affectedVersionRange": ", ".join(
                         item.matched_criteria
                     ),
+                    "versionConstraints": item.version_constraints,
                     "cisaKev": item.cve.cve_id in kev_ids,
                     "priority": (priorities or {}).get((instance_key, item.cve.cve_id)),
                     "fixedVersions": sorted({row["fixedVersion"] for row in item.discovery_evidence if row.get("fixedVersion")})
@@ -926,6 +931,27 @@ def _run_active_validation(
     )
 
 
+class AssessmentIntelligence:
+    """One assessment's verified public inputs, without installation decisions."""
+
+    def __init__(self, snapshot_directory=None, lifecycle_snapshot=None, kev_snapshot=None):
+        self.snapshot_directory = snapshot_directory
+        self.lifecycle_snapshot = lifecycle_snapshot if lifecycle_snapshot and lifecycle_snapshot.is_file() else None
+        self.kev_snapshot = kev_snapshot if kev_snapshot and kev_snapshot.is_file() else None
+        self.service = None
+        self.kev = None
+        self.snapshot_seconds = 0.0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.service is not None and isinstance(self.service.client, NvdClient):
+            self.service.client.session.close()
+        if self.kev is not None:
+            self.kev.session.close()
+
+
 def _run_cve_scan(
     context: AnalysisContext,
     skip_cve: bool,
@@ -935,6 +961,7 @@ def _run_cve_scan(
     api_key: str | None = None,
     cancel_event: Event | None = None,
     checkpoint_path: Path | None = None,
+    cve_session: AssessmentIntelligence | None = None,
 ) -> None:
     """Run the CVE scan and store results on the analysis context."""
 
@@ -954,42 +981,55 @@ def _run_cve_scan(
 
     client: NvdClient | None = None
     try:
-        cache = NvdCache()
-        if refresh_cve_cache:
-            cache.clear_all()
+        snapshot_seconds = 0.0
+        if cve_session is not None and cve_session.service is not None:
+            service = cve_session.service
+            discovery = service.discovery
         else:
-            cache.clear_expired()
-        limiter = SlidingWindowRateLimiter(
-            requests=int(rate_config.get("Requests", 50 if has_api_key else 5)),
-            window_seconds=int(rate_config.get("WindowSeconds", 30)),
-        )
-        client = NvdClient(
-            timeout=int(cve_config.get("RequestTimeoutSeconds", 30)),
-            max_retries=int(cve_config.get("MaxRetries", 3)),
-            cache_ttl_hours=int(cve_config.get("CacheTtlHours", 24)),
-            api_key_env_var=str(cve_config.get("ApiKeyEnvironmentVariable", "NVD_API_KEY")),
-            cache=cache,
-            limiter=limiter,
-            api_key=api_key,
-            product_deadline_seconds=float(os.getenv("CSA_CVE_PRODUCT_DEADLINE_SECONDS") or cve_config.get("ProductDeadlineSeconds",60)),
-        )
-        resolver = CpeResolver(
-            client=client,
-            minimum_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
-            ambiguous_score_difference=int(cve_config.get("AmbiguousScoreDifference", 5)),
-        )
-        from cve.discovery import ProductDiscovery
-        from cve.discovery_snapshot import SNAPSHOT_DIRECTORY
-        source_directory = Path(os.environ["CSA_DISCOVERY_SNAPSHOT_DIRECTORY"]) if os.getenv("CSA_DISCOVERY_SNAPSHOT_DIRECTORY") else SNAPSHOT_DIRECTORY
-        discovery_enabled = cve_config.get("IndependentDiscovery", True) and os.getenv("CSA_PRODUCT_DISCOVERY", "1") != "0"
-        discovery = ProductDiscovery(source_directory) if discovery_enabled else None
-        service = CveService(
-            client=client,
-            resolver=resolver,
-            minimum_cpe_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
-            discovery=discovery,
-            overall_deadline_seconds=float(cve_config.get("OverallDeadlineSeconds", 900)),
-        )
+            cache = NvdCache()
+            if refresh_cve_cache:
+                cache.clear_all()
+            else:
+                cache.clear_expired()
+            limiter = SlidingWindowRateLimiter(
+                requests=int(rate_config.get("Requests", 50 if has_api_key else 5)),
+                window_seconds=int(rate_config.get("WindowSeconds", 30)),
+            )
+            client = NvdClient(
+                timeout=int(cve_config.get("RequestTimeoutSeconds", 30)),
+                max_retries=int(cve_config.get("MaxRetries", 3)),
+                cache_ttl_hours=int(cve_config.get("CacheTtlHours", 24)),
+                api_key_env_var=str(cve_config.get("ApiKeyEnvironmentVariable", "NVD_API_KEY")),
+                cache=cache,
+                limiter=limiter,
+                api_key=api_key,
+                reuse_public_candidates=cve_session is not None,
+                product_deadline_seconds=float(os.getenv("CSA_CVE_PRODUCT_DEADLINE_SECONDS") or cve_config.get("ProductDeadlineSeconds",60)),
+            )
+            resolver = CpeResolver(
+                client=client,
+                minimum_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
+                ambiguous_score_difference=int(cve_config.get("AmbiguousScoreDifference", 5)),
+            )
+            from cve.discovery import ProductDiscovery
+            from cve.discovery_snapshot import SNAPSHOT_DIRECTORY
+            source_directory = Path(os.environ["CSA_DISCOVERY_SNAPSHOT_DIRECTORY"]) if os.getenv("CSA_DISCOVERY_SNAPSHOT_DIRECTORY") else SNAPSHOT_DIRECTORY
+            discovery_enabled = cve_config.get("IndependentDiscovery", True) and os.getenv("CSA_PRODUCT_DISCOVERY", "1") != "0"
+            if cve_session and cve_session.snapshot_directory is not None and not os.getenv("CSA_DISCOVERY_SNAPSHOT_DIRECTORY"):
+                source_directory = cve_session.snapshot_directory
+            discovery_started = time.perf_counter()
+            discovery = ProductDiscovery(source_directory) if discovery_enabled else None
+            snapshot_seconds = time.perf_counter() - discovery_started
+            service = CveService(
+                client=client,
+                resolver=resolver,
+                minimum_cpe_confidence=int(cve_config.get("MinimumCpeConfidence", 80)),
+                discovery=discovery,
+                overall_deadline_seconds=float(cve_config.get("OverallDeadlineSeconds", 900)),
+            )
+            if cve_session is not None:
+                cve_session.service = service
+                cve_session.snapshot_seconds = snapshot_seconds
         from cve.checkpoint import ProductCheckpoint,checkpoint_scope
         selected_sources = discovery.checkpoint_scope() if discovery is not None else None
         checkpoint=(ProductCheckpoint(checkpoint_path,checkpoint_scope(context.raw_data,[cve_config, selected_sources]),
@@ -1001,6 +1041,8 @@ def _run_cve_scan(
             cancel_event=cancel_event,
             checkpoint=checkpoint,
         )
+        if context.cve_summary is not None:
+            context.cve_summary.telemetry["snapshotLoadSeconds"] = snapshot_seconds
     except CveScanCancelled as error:
         if not hasattr(error,"partial_summary"): raise
         context.cve_summary=error.partial_summary
@@ -1008,7 +1050,7 @@ def _run_cve_scan(
         LOGGER.exception("CVE service failed")
         context.cve_summary = empty_summary(scan_complete=False, message=str(error))
     finally:
-        if client is not None:
+        if client is not None and (cve_session is None or cve_session.service is None):
             client.session.close()
 
 
@@ -1035,6 +1077,7 @@ def _run_cve_enrichment(
     cvelist_path: str | Path | None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: Event | None = None,
+    cve_session: AssessmentIntelligence | None = None,
 ) -> None:
     """Run multi-source CVE enrichment when enabled."""
 
@@ -1060,13 +1103,18 @@ def _run_cve_enrichment(
     if not isinstance(kev_config, dict):
         kev_config = {}
     if not skip_kev and kev_config.get("Enabled", True):
-        providers.append(
-            CisaKevProvider(
+        kev_provider = cve_session.kev if cve_session is not None else None
+        if kev_provider is None:
+            kev_provider = CisaKevProvider(
                 feed_url=str(kev_config.get("FeedUrl", DEFAULT_KEV_FEED_URL)),
                 cache_ttl_hours=int(kev_config.get("CacheTtlHours", 6)),
                 allow_stale_cache=bool(kev_config.get("AllowStaleCache", True)),
+                **({"cache_path": cve_session.kev_snapshot, "offline_only": True}
+                   if cve_session is not None and cve_session.kev_snapshot is not None else {}),
             )
-        )
+            if cve_session is not None:
+                cve_session.kev = kev_provider
+        providers.append(kev_provider)
 
     cve_program_config = enrichment_config.get("CveProgram", {})
     if not isinstance(cve_program_config, dict):

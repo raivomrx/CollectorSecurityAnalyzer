@@ -821,6 +821,33 @@
     $("nvd-remove").disabled = !data.savedKey;
   }
 
+  async function loadIntelligence(action) {
+    try {
+      const intervalHours = Number($("intelligence-hours").value);
+      const data = await request("/api/v1/intelligence", action ? { method: "POST", body: { action, intervalHours } } : {});
+      if (document.activeElement !== $("intelligence-hours")) $("intelligence-hours").value = data.intervalHours;
+      $("intelligence-status").textContent = data.running ? "Refreshing public sources. Scans use the last published revision." : "Public sources checked locally.";
+      $("intelligence-refresh").disabled = data.running;
+      $("intelligence-cancel").disabled = !data.running;
+      $("intelligence-sources").replaceChildren(...data.sources.map(source => {
+        const row = document.createElement("tr");
+        const scope = Object.entries(source.scope || {}).map(([key, value]) => `${key} ${Array.isArray(value) ? value.join(", ") : value}`).join(" · ");
+        for (const value of [source.name, [source.state, source.lastAttempt && `refresh ${source.lastAttempt}`].filter(Boolean).join(" · "),
+          source.updatedAt || "—", [source.revision, scope].filter(Boolean).join(" · ") || "—"]) {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        }
+        return row;
+      }));
+    } catch (error) {
+      $("intelligence-status").textContent = error.message;
+    }
+  }
+  $("intelligence-refresh").addEventListener("click", () => loadIntelligence("refresh"));
+  $("intelligence-save").addEventListener("click", () => loadIntelligence("save"));
+  $("intelligence-cancel").addEventListener("click", () => loadIntelligence("cancel"));
+
   async function nvdAction(action) {
     const key = action === "save" ? $("nvd-api-key").value : undefined;
     $("nvd-api-key").value = "";
@@ -859,6 +886,7 @@
   document.querySelectorAll(".settings-tab").forEach((button) => button.addEventListener("click", () => {
     document.querySelectorAll(".settings-tab").forEach((item) => item.classList.toggle("active", item === button));
     document.querySelectorAll("[data-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.panel !== button.dataset.tab));
+    if (button.dataset.tab === "nvd") loadIntelligence();
   }));
   $("exit-button").addEventListener("click", async () => {
     if (!window.confirm("Exit Collector Security Analyzer (CSA) and close active collection access?")) return;
@@ -869,6 +897,7 @@
   window.setInterval(() => {
     request("/api/v1/heartbeat").catch(() => $("connection-state").textContent = "Console disconnected");
     if (state.currentId) openAssessment(state.currentId).catch(() => {});
+    if ($("settings-dialog").open && !document.querySelector('[data-panel="nvd"]').classList.contains("hidden") && $("intelligence-refresh").disabled) loadIntelligence();
   }, 5000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) request("/api/v1/heartbeat").catch(error => showMessage(error.message, true));

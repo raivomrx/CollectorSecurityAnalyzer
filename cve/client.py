@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from threading import Event, Lock, Thread, BoundedSemaphore
 from typing import Any
@@ -16,6 +17,7 @@ from cve.cache import NvdCache
 from cve.exceptions import CveScanCancelled, NvdRequestError
 from cve.rate_limiter import SlidingWindowRateLimiter
 from cve.control import AnalysisControl
+from cve.parser import parse_cve_items
 
 LOGGER = logging.getLogger(__name__)
 NVD_CVE_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
@@ -40,6 +42,7 @@ class NvdClient:
         progress_callback: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: Event | None = None,
         product_deadline_seconds: float = 60,
+        reuse_public_candidates: bool = False,
     ) -> None:
         """Create a configured NVD client."""
 
@@ -52,12 +55,18 @@ class NvdClient:
         self.product_deadline_seconds = max(.05, float(product_deadline_seconds))
         self.product_deadline = None
         self._request_lock = Lock()
+        self._reuse_public_candidates = reuse_public_candidates
+        self._public_queries = OrderedDict()
+        self._public_record_count = 0
+        self._page_expires_at = None
         self.metrics = {
             "nvdApiKeyConfigured": bool(self.api_key), "nvdRequests": 0,
             "rateLimitWaitSeconds": 0.0, "cpeCacheHits": 0, "cpeCacheMisses": 0,
             "cveCacheHits": 0, "cveCacheMisses": 0, "nvdCveRetrievalSeconds": 0.0,
             "cpeQueryCount": 0, "cveQueryCount": 0,
             "remoteCpeRequests": 0, "remoteCveRequests": 0,
+            "publicQueryHits": 0, "publicQueryMisses": 0, "nvdPages": 0, "nvdRetries": 0,
+            "nvdPartialResponses": 0,
         }
         self.cache = NvdCache() if cache is None else cache
         self.session = requests.Session() if session is None else session
@@ -70,7 +79,7 @@ class NvdClient:
         """Return CPE products from NVD."""
 
         self.metrics["cpeQueryCount"] += 1
-        data = self._get_paginated(NVD_CPE_ENDPOINT, params, "products")
+        data, _ = self._public_query(NVD_CPE_ENDPOINT, params, "products")
         return [item for item in data if isinstance(item, dict)]
 
     def get_cves(self, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -83,6 +92,45 @@ class NvdClient:
         finally:
             self.metrics["nvdCveRetrievalSeconds"] += time.perf_counter() - started
         return [item for item in data if isinstance(item, dict)]
+
+    def get_cve_records(self, params):
+        """Reuse parsed public candidates, while reevaluating every installation."""
+        if not self._reuse_public_candidates:
+            rows = self.get_cves(params)
+            return parse_cve_items(rows), len(rows)
+        started = time.perf_counter()
+        self.metrics["cveQueryCount"] += 1
+        try:
+            return self._public_query(NVD_CVE_ENDPOINT, params, "vulnerabilities")
+        finally:
+            self.metrics["nvdCveRetrievalSeconds"] += time.perf_counter() - started
+
+    def _public_query(self, endpoint, params, result_key):
+        if not self._reuse_public_candidates:
+            items = self._get_paginated(endpoint, params, result_key)
+            return items, len(items)
+        self._check_cancelled()
+        key = NvdCache.make_key(endpoint, params)
+        entry = self._public_queries.pop(key, None)
+        if entry:
+            expires, records, size = entry
+            if time.time() < expires:
+                self._public_queries[key] = entry
+                self.metrics["publicQueryHits"] += 1
+                return records, size
+            self._public_record_count -= size
+        self.metrics["publicQueryMisses"] += 1
+        self._query_expires_at = float("inf")
+        rows = self._get_paginated(endpoint, params, result_key)
+        records = tuple(parse_cve_items(rows)) if result_key == "vulnerabilities" else tuple(rows)
+        if (time.time() < self._query_expires_at < float("inf") and len(records) == len(rows)
+                and len(rows) <= 16000):
+            self._public_queries[key] = (self._query_expires_at, records, len(rows))
+            self._public_record_count += len(rows)
+            while len(self._public_queries) > 256 or self._public_record_count > 36000:
+                _, removed = self._public_queries.popitem(last=False)
+                self._public_record_count -= removed[2]
+        return records, len(rows)
 
     def _get_paginated(
         self,
@@ -103,8 +151,13 @@ class NvdClient:
             page_params["startIndex"] = start_index
             page_params["resultsPerPage"] = results_per_page
             try:
+                self._page_expires_at = None
                 page = self._get_json(endpoint, page_params)
+                self.metrics["nvdPages"] += 1
+                if self._reuse_public_candidates and hasattr(self, "_query_expires_at"):
+                    self._query_expires_at = min(self._query_expires_at, self._page_expires_at or 0)
             except NvdRequestError as error:
+                self.metrics["nvdPartialResponses"] += bool(collected)
                 if result_key == "vulnerabilities" and collected:
                     error.partial_items = collected
                 raise
@@ -117,6 +170,7 @@ class NvdClient:
                     or len(page_items) != min(results_per_page, max(0, total_results-start_index))
                     or any(not isinstance(item, dict) for item in page_items)):
                 error = NvdRequestError("Incomplete or inconsistent NVD page inventory", endpoint_label=label)
+                self.metrics["nvdPartialResponses"] += 1
                 if result_key == "vulnerabilities":
                     error.partial_items = collected
                 raise error
@@ -141,7 +195,11 @@ class NvdClient:
 
         cache_key = NvdCache.make_key(endpoint, params)
         self._check_cancelled()
-        cached = self.cache.get(cache_key)
+        if self._reuse_public_candidates and isinstance(self.cache, NvdCache):
+            entry = self.cache.get_with_expiry(cache_key)
+            cached, self._page_expires_at = entry if entry else (None, None)
+        else:
+            cached = self.cache.get(cache_key)
         cache_label = "cpe" if endpoint == NVD_CPE_ENDPOINT else "cve"
         if cached is not None:
             self.metrics[cache_label + "CacheHits"] += 1
@@ -156,6 +214,7 @@ class NvdClient:
         last_error: Exception | None = None
         for attempt in range(self.max_retries + 1):
             self._check_cancelled()
+            self.metrics["nvdRetries"] += attempt > 0
             try:
                 waiting = time.perf_counter()
                 if isinstance(self.limiter, SlidingWindowRateLimiter):
@@ -197,7 +256,9 @@ class NvdClient:
                 self._check_cancelled()
                 if not isinstance(data, dict):
                     raise NvdRequestError("Invalid NVD JSON response", retryable=False)
+                fetched_at = time.time()
                 self.cache.set(cache_key, endpoint, params, data, self.cache_ttl_hours)
+                self._page_expires_at = fetched_at + self.cache_ttl_hours * 3600
                 return data
             except NvdRequestError as error:
                 last_error = error

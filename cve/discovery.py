@@ -17,11 +17,12 @@ from cve.exceptions import CveProductDeadline
 from cve.models import ApplicabilityStatus as Status, CveAssessment, CveDataQuality, CveRecord
 from cve.providers.cve_program import parse_cna_affected
 from cve.vendor_identity import DELL_PRODUCTS, EUVD_FAMILIES, NVIDIA_PRODUCTS
+from software.ecosystem import CATALOG
 
 
 _STABLE_NODE = re.compile(r"(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})", re.ASCII)
 _STALE_AGE = timedelta(days=14)
-_PACKAGE_FAMILIES = frozenset(family for family, _ in NUGET_RUNTIME_PACKAGES.values())
+_PACKAGE_FAMILIES = frozenset({*CATALOG, *(family for family, _ in NUGET_RUNTIME_PACKAGES.values())})
 _PACKAGE_PROVIDERS = frozenset({"OSV", "GITHUB_ADVISORY"})
 _SOURCE_FAMILIES = {
     "CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"}), "MSRC": MSRC_FAMILIES,
@@ -46,7 +47,7 @@ class ProductDiscovery:
         self.now = now or datetime.now(timezone.utc)
         self.snapshots = {}
         self.revisions = {}
-        authorized_directory = os.getenv("CSA_CVEDETAILS_SNAPSHOT_DIR") if directory == SNAPSHOT_DIRECTORY else None
+        authorized_directory = os.getenv("CSA_CVEDETAILS_SNAPSHOT_DIR")
         for provider, file in SOURCE_FILES.items():
             if provider == "CVEDETAILS" and directory == SNAPSHOT_DIRECTORY and not authorized_directory:
                 continue
@@ -406,5 +407,6 @@ def merge_assessments(nvd, independent, rejected):
         if conflict:
             winner = replace(winner, applicability=Status.POSSIBLY_AFFECTED, confidence=50,
                              reason="Authoritative sources disagree on this installed version", reason_code="SOURCE_CONFLICT")
-        resolved.append(replace(winner, cve=merged_record, discovery_evidence=trace))
+        constraints = tuple(item for row in rows for item in row.version_constraints)
+        resolved.append(replace(winner, cve=merged_record, discovery_evidence=trace, version_constraints=constraints))
     return resolved

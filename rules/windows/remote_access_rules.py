@@ -16,5 +16,5 @@ SPECS = [
 ]
 
 for spec in SPECS:
-    rule_class = create_setting_rule(spec)
+    rule_class = create_setting_rule(spec, module=__name__)
     globals()[rule_class.__name__] = rule_class

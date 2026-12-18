@@ -65,18 +65,38 @@ try {
             const concealed = [...table.querySelectorAll('[data-cve-detail-row]')];
             const heights = rows.map(row => Math.round(row.getBoundingClientRect().height)).sort((a, b) => a - b);
             const columns = [...rows[0].cells].map(cell => Math.round(cell.getBoundingClientRect().width));
+            const font = selector => {
+                const element = document.querySelector(selector);
+                const style = element && getComputedStyle(element);
+                return style ? [style.fontSize, style.fontWeight] : null;
+            };
+            const typography = ['body', '#comparison th', '#comparison td', '#remediation th', '#remediation td',
+                '#cve td', '#integrity dd', '#methodology p'].map(font);
             return { width: innerWidth, rows: rows.length, min: heights[0], median: heights[Math.floor(heights.length / 2)],
                 p95: heights[Math.floor(heights.length * 0.95)], max: heights.at(-1), over50: heights.filter(height => height > 50).length,
-                columns, zeroHidden: concealed.every(row => row.getBoundingClientRect().height === 0) };
+                columns, typography, zeroHidden: concealed.every(row => row.getBoundingClientRect().height === 0) };
         })()`);
         measurements.push(result);
         if (mode !== '--measure-only' && width > 768) {
             assert.ok(result.median >= 40 && result.median <= 50, JSON.stringify(result));
             assert.ok(result.columns.every(column => column > 40), JSON.stringify(result));
+            const weights = ['400', '500', '400', '500', '400', '400', '400', '400'];
+            result.typography.forEach((font, index) => {
+                if (font) assert.deepEqual(font, ['13px', weights[index]]);
+            });
         }
         assert.ok(result.zeroHidden, 'Collapsed CVE rows occupy layout space');
     }
     console.log(JSON.stringify({ measurements }));
+    await call('Emulation.setEmulatedMedia', { media: 'print' });
+    const print = await evaluate(`(() => ({
+        scale: getComputedStyle(document.body).fontSize,
+        navHidden: getComputedStyle(document.querySelector('.report-nav')).display === 'none',
+        tableVisible: getComputedStyle(document.querySelector('.software-overview > table')).display !== 'none',
+    }))()`);
+    assert.ok(print.navHidden && print.tableVisible);
+    console.log(JSON.stringify({ print }));
+    await call('Emulation.setEmulatedMedia', { media: '' });
     if (mode !== '--measure-only') {
         await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         const behavior = await evaluate(`(() => {
@@ -96,7 +116,10 @@ try {
             const id = detail.querySelector('.cve-detail h4 a').textContent.trim();
             search.value = id;
             search.dispatchEvent(new Event('input'));
-            const searching = !row.classList.contains('hidden') && rows.some(item => item.classList.contains('hidden'));
+            const positiveSearch = !row.classList.contains('hidden');
+            search.value = 'CVE-2099-9999999999';
+            search.dispatchEvent(new Event('input'));
+            const searching = positiveSearch && rows.every(item => item.classList.contains('hidden'));
             const filter = document.querySelector('[data-matrix-filter="vulnerable"]');
             search.value = '';
             filter.click();

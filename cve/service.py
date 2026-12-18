@@ -29,6 +29,7 @@ from cve.models import (
 )
 from cve.parser import parse_cve_items
 from software.identity import installation_key as _product_key
+from software.ecosystem import CATALOG
 from software.models import SoftwareInventory, SoftwareProduct
 from software.version import compare_applicability_versions, installed_version_evidence
 
@@ -83,6 +84,15 @@ class CveService:
         evaluated_products = 0
         product_evaluations: list[CveProductEvaluation] = []
         applicability_seconds = 0.0
+        discovery_seconds = mapping_seconds = 0.0
+        def metrics():
+            return {**getattr(self.client, "metrics", {}), **getattr(self.resolver, "metrics", {})}
+
+        metrics_before = metrics()
+
+        def metric_delta():
+            return {name: value - metrics_before.get(name, 0) if type(value) in {int, float} else value
+                    for name, value in metrics().items()}
         current: dict[str, Any] = {"current_product": "", "current_version": "", "products_processed": 0}
         previous=checkpoint.load() if checkpoint is not None else None
         saved = {}
@@ -115,7 +125,7 @@ class CveService:
                 ambiguous_cpe_matches=ambiguous,assessments=all_assessments(),errors=errors,
                 product_evaluations=rows)
             result.scan_complete=False;result.coverage_complete=False
-            result.telemetry.update({**getattr(self.client, "metrics", {}), **getattr(self.resolver, "metrics", {})},
+            result.telemetry.update(metric_delta(),
                                     cancelled=cancelled, checkpointRecovered=bool(previous))
             return result
         def save(cancelled=False):
@@ -194,10 +204,18 @@ class CveService:
             try:
                 AnalysisControl(cancel_event, deadline).check()
                 if self.discovery is not None:
+                    discovery_started = time.perf_counter()
                     discovered = self.discovery.lookup(
                         software, read_environment(raw_data, OS_KEYS),
                         AnalysisControl(cancel_event, min(deadline, time.monotonic() + 2)),
                     )
+                    discovery_seconds += time.perf_counter() - discovery_started
+                    if discovered.identity and discovered.identity.family in CATALOG:
+                        _mark_terminal_failure(evaluation, stage="PRODUCT_MAPPING",
+                                               reason="Explicit ecosystem package uses a public package advisory index",
+                                               reason_code=CveTerminalReason.NO_AUTHORITATIVE_MAPPING)
+                        products_without_cpe += 1
+                        continue
                 if isinstance(self.client,NvdClient):
                     self.client.product_deadline = min(deadline, time.monotonic() + self.client.product_deadline_seconds)
                     self.client._check_cancelled()
@@ -219,6 +237,7 @@ class CveService:
                 resolution_method = getattr(
                     self.resolver, "resolve_with_trace", None
                 )
+                mapping_started = time.perf_counter()
                 if callable(resolution_method):
                     resolution = (
                         resolution_method(software, raw_data)
@@ -239,6 +258,7 @@ class CveService:
                     evaluation.product_mapping_status = (
                         "SUCCESS" if cpe else "NO_RELIABLE_MAPPING"
                     )
+                mapping_seconds += time.perf_counter() - mapping_started
                 if cpe is None:
                     _mark_terminal_failure(
                         evaluation,
@@ -310,15 +330,19 @@ class CveService:
                     evaluation.discovery_trace["providerQueryMode"] = "FAMILY_RANGE"
                 partial_provider_error = None
                 try:
-                    cve_items = self.client.get_cves(query)
+                    if isinstance(self.client, NvdClient):
+                        records, candidate_count = self.client.get_cve_records(query)
+                    else:
+                        items = self.client.get_cves(query)
+                        records, candidate_count = parse_cve_items(items), len(items)
                 except NvdRequestError as error:
                     cve_items = getattr(error, "partial_items", [])
                     if not cve_items:
                         raise
                     partial_provider_error = error
+                    records, candidate_count = parse_cve_items(cve_items), len(cve_items)
                 evaluation.provider_query_status = "PARTIAL" if partial_provider_error else "SUCCESS"
                 evaluation.provider_reason = None
-                records = parse_cve_items(cve_items)
                 evaluation.records_received = len(records)
                 _notify(
                     progress_callback,
@@ -332,13 +356,12 @@ class CveService:
                 for record in records:
                     if isinstance(self.client, NvdClient):
                         self.client._check_cancelled()
-                    assessment = (_assess(software, cpe, record, raw_data, True) if self.discovery is not None
-                                  else _assess(software, cpe, record, raw_data))
+                    assessment = _assess(software, cpe, record, raw_data, self.discovery is not None, version=version)
                     nvd_assessments.append(assessment)
                     assessment_rows.setdefault(product_key, {})[
                         assessment.cve.cve_id, assessment.applicability
                     ] = assessment
-                malformed_rows = len(records) != len(cve_items)
+                malformed_rows = len(records) != candidate_count
                 _complete_evaluation(evaluation, nvd_assessments, malformed_rows=malformed_rows, strict=True)
                 if malformed_rows:
                     evaluation.discovery_trace["nvdMalformedRows"] = True
@@ -437,10 +460,12 @@ class CveService:
             summary.not_evaluated,
         )
         summary.telemetry = {
-            **getattr(self.client, "metrics", {}), **getattr(self.resolver, "metrics", {}),
+            **metric_delta(),
             "cveScanSeconds": time.perf_counter() - scan_started,
             "applicabilityEvaluationSeconds": applicability_seconds,
             "providerErrors": summary.api_errors,
+            "independentDiscoverySeconds": discovery_seconds,
+            "cpeResolutionSeconds": mapping_seconds,
         }
         if self.discovery is not None:
             summary.telemetry["discoverySnapshots"] = self.discovery.revisions
@@ -491,6 +516,7 @@ def _assess(
     record: CveRecord,
     raw_data: dict[str, Any] | None,
     review_prerequisites: bool = False,
+    *, version=None,
 ) -> CveAssessment:
     """Create an applicability assessment."""
 
@@ -499,11 +525,12 @@ def _assess(
         cpe,
         record,
         raw_data,
+        version=version,
     )
     applicability = (ApplicabilityStatus.POSSIBLY_AFFECTED
                      if review_prerequisites and result.status == ApplicabilityStatus.NOT_EVALUATED
                      and result.has_vulnerable_match else result.status)
-    LOGGER.info("CVE applicability: %s = %s", record.cve_id, result.status.value)
+    LOGGER.debug("CVE applicability: %s = %s", record.cve_id, result.status.value)
     return CveAssessment(
         software=software,
         cpe=cpe,
@@ -514,6 +541,7 @@ def _assess(
         matched_criteria=result.matched_criteria,
         reason_code=result.reason_code,
         operating_system=read_environment(raw_data, OS_KEYS),
+        version_constraints=result.version_constraints,
     )
 
 

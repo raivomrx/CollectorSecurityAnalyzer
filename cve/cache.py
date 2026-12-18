@@ -23,6 +23,24 @@ SCHEMA_VERSION = "nvd-api-2.1"
 CPE_CATALOG_SCHEMA_VERSION = "cpe-intelligence-2.0"
 
 
+def cache_inventory_status(path: Path, now: datetime) -> dict:
+    """Result metadata for Lab settings. Only counts and timestamps leave SQLite."""
+    if not path.is_file():
+        return {"state": "MISSING", "automated": True}
+    try:
+        from contextlib import closing
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            count, fresh, timestamp = db.execute(
+                "SELECT COUNT(*), COUNT(CASE WHEN expires_at > ? THEN 1 END), MAX(created_at) FROM nvd_cache",
+                (now.isoformat(),),
+            ).fetchone()
+        return {"state": "FRESH" if fresh == count and fresh else "PARTIAL" if fresh else "STALE" if count else "MISSING",
+                "updatedAt": timestamp, "scope": {"freshPages": fresh, "storedPages": count},
+                "revision": SCHEMA_VERSION, "automated": True}
+    except sqlite3.Error:
+        return {"state": "FAILED", "automated": True}
+
+
 class NvdCache:
     """Persist NVD API responses in SQLite."""
 
@@ -47,12 +65,16 @@ class NvdCache:
 
     def get(self, key: str) -> dict[str, Any] | None:
         """Return a cached response when present and not expired."""
+        entry = self.get_with_expiry(key)
+        return entry[0] if entry else None
 
+    def get_with_expiry(self, key: str) -> tuple[dict[str, Any], float] | None:
+        """Return a fresh page and its original deadline for session reuse."""
         now = _utc_now().isoformat()
         try:
             with self._connect() as connection:
                 row = connection.execute(
-                    "SELECT response_json FROM nvd_cache WHERE cache_key = ? AND expires_at > ?",
+                    "SELECT response_json, expires_at FROM nvd_cache WHERE cache_key = ? AND expires_at > ?",
                     (key, now),
                 ).fetchone()
         except sqlite3.Error:
@@ -61,10 +83,12 @@ class NvdCache:
         if row is None:
             return None
         try:
-            return json.loads(row[0])
-        except json.JSONDecodeError:
-            LOGGER.warning("Corrupted cache entry ignored: %s", key)
-            return None
+            data = json.loads(row[0])
+            if isinstance(data, dict):
+                return data, datetime.fromisoformat(row[1]).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            LOGGER.warning("Corrupted NVD cache page ignored")
+        return None
 
     def set(
         self,

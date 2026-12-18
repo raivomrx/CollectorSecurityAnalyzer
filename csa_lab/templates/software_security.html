@@ -36,10 +36,13 @@
           {% if model.options.includeEndpointDetails %}<a href="#{{ installation.softwareAnchor }}">{{ installation.endpoint }} installation</a>{% else %}{{ installation.endpoint }} installation{% endif %} · {{ "Affected" if installation.reviewState == "AFFECTED" else "Review applicability" }}.
           {{ installation.rationale }}
           {% if installation.fixedVersions %}<p>Vendor fixed versions for this release line: {{ installation.fixedVersions|join(", ") }}</p>{% endif %}
-          {% if installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution or installation.rawInstalledVersion != installation.installedVersion %}
+          {% if installation.versionConstraints or installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution or installation.rawInstalledVersion != installation.installedVersion %}
           <details><summary>Technical evidence</summary>
             {% if installation.rawInstalledVersion != installation.installedVersion %}<p>Raw installer version {{ installation.rawInstalledVersion }}.</p>{% endif %}
-            {% if installation.affectedVersionRange %}<p>Affected range {{ installation.affectedVersionRange }}</p>{% endif %}
+            {% for criterion in installation.versionConstraints if criterion.vulnerable and criterion.reasonCode in ['VERSION_MATCH', 'CNA_STRUCTURED_VERSION', 'PLATFORM_UNKNOWN', 'ARCH_UNKNOWN', 'EDITION_UNKNOWN'] %}
+              <p>Installed {{ criterion.installedVersion or "unknown" }}. {% if criterion.bounds.versionStartIncluding %}From {{ criterion.bounds.versionStartIncluding }}{% elif criterion.bounds.versionStartExcluding %}After {{ criterion.bounds.versionStartExcluding }}{% endif %}{% if criterion.bounds.versionEndExcluding %} {% if not criterion.bounds.versionStartIncluding and not criterion.bounds.versionStartExcluding %}Versions {% endif %}prior to {{ criterion.bounds.versionEndExcluding }}{% elif criterion.bounds.versionEndIncluding %} through {{ criterion.bounds.versionEndIncluding }} (inclusive){% endif %}{% if criterion.exactVersion not in ['*', '-'] %} Exact version {{ criterion.exactVersion }}.{% endif %}</p>
+            {% endfor %}
+            {% if installation.versionConstraints %}<details><summary>Original NVD criteria and decision branches</summary><pre>{{ installation.versionConstraints|tojson }}</pre></details>{% elif installation.affectedVersionRange %}<p>Affected range {{ installation.affectedVersionRange }}</p>{% endif %}
             {% if installation.sourceResolution %}<p>Source trust {{ installation.sourceResolution.status|replace("_", " ") }}. {{ installation.sourceResolution.rationale }}</p>{% endif %}
             {% if installation.discoveryEvidence %}<pre>{{ installation.discoveryEvidence|tojson }}</pre>{% endif %}
           </details>{% endif %}

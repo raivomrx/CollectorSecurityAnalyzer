@@ -6,6 +6,7 @@ import importlib
 import inspect
 import logging
 import pkgutil
+from types import ModuleType
 
 from rules.base import BaseRule
 from rules.registry import RuleRegistry
@@ -18,10 +19,10 @@ def load_registry(log_startup: bool = True) -> RuleRegistry:
     """Discover rule modules, register their classes, and return a registry."""
 
     package = importlib.import_module("rules")
-    _import_rule_modules(package.__name__, package.__path__)
+    modules = _import_rule_modules(package.__name__, package.__path__)
 
     registry = RuleRegistry()
-    for rule_class in _iter_rule_classes():
+    for rule_class in _iter_rule_classes(modules):
         registry.register(rule_class)
 
     if log_startup:
@@ -35,34 +36,20 @@ def load_rules() -> list[BaseRule]:
     return load_registry().get_enabled()
 
 
-def _import_rule_modules(package_name: str, package_path: object) -> None:
+def _import_rule_modules(package_name: str, package_path: object) -> list[ModuleType]:
     """Import every non-private module in the rules package."""
 
-    for module_info in pkgutil.walk_packages(package_path, prefix=f"{package_name}."):
-        if module_info.name.startswith("_") or module_info.name in SKIPPED_MODULES:
-            continue
-        short_name = module_info.name.rsplit(".", 1)[-1]
-        if short_name.startswith("_") or short_name in SKIPPED_MODULES:
-            continue
-        importlib.import_module(module_info.name)
+    names = {item.name for item in pkgutil.walk_packages(package_path, prefix=f"{package_name}.")
+             if all(not part.startswith("_") and part not in SKIPPED_MODULES
+                    for part in item.name.removeprefix(package_name + ".").split("."))}
+    return [importlib.import_module(name) for name in sorted(names)]
 
 
-def _iter_rule_classes() -> list[type[BaseRule]]:
-    """Return all concrete BaseRule subclasses currently imported."""
-
-    subclasses: list[type[BaseRule]] = []
-    for subclass in BaseRule.__subclasses__():
-        subclasses.extend(_walk_subclasses(subclass))
-    return [rule_class for rule_class in subclasses if not inspect.isabstract(rule_class)]
-
-
-def _walk_subclasses(rule_class: type[BaseRule]) -> list[type[BaseRule]]:
-    """Return a rule class and all of its nested subclasses."""
-
-    classes = [rule_class]
-    for subclass in rule_class.__subclasses__():
-        classes.extend(_walk_subclasses(subclass))
-    return classes
+def _iter_rule_classes(modules: list[ModuleType]) -> list[type[BaseRule]]:
+    """Discover concrete rule definitions exported by the installed plug-in modules."""
+    classes = {rule for module in modules for _, rule in inspect.getmembers(module, inspect.isclass)
+               if rule.__module__ == module.__name__ and issubclass(rule, BaseRule) and not inspect.isabstract(rule)}
+    return sorted(classes, key=lambda rule: (rule.__module__, rule.__qualname__))
 
 
 def _log_registry_startup(registry: RuleRegistry) -> None:

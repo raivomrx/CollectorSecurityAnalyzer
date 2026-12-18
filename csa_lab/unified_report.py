@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -57,6 +58,13 @@ SECRET_KEYS = {
     "privacycontext",
     "assessmentprivacykey",
 }
+
+
+def planned_endpoint_count(value: Any) -> int | None:
+    """Interpret a recorded plan count without inventing one for legacy assessments."""
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+        value = int(value)
+    return value if type(value) is int and value > 0 else None
 
 
 class UnifiedReportGenerator:
@@ -317,7 +325,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0.5.1",
+            "reportVersion": "CSA-5.7.0.6",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -342,9 +350,7 @@ class UnifiedReportGenerator:
                 "description": str(state.get("description", "")),
                 "assessorNotes": str(state.get("assessorNotes", "")),
                 "createdAt": assessment.created_at,
-                "expectedEndpoints": int(
-                    state.get("expectedEndpoints", fleet.endpoint_count)
-                ),
+                "expectedEndpoints": planned_endpoint_count(state.get("expectedEndpoints")),
             },
             "scope": {
                 "uniqueEndpointCount": fleet.endpoint_count,
@@ -522,6 +528,7 @@ class UnifiedReportGenerator:
     ) -> Path:
         """Render, integrity-record and audit one self-contained HTML file."""
 
+        started = perf_counter()
         model = self.build_model(
             assessment_id,
             include_technical_evidence=include_technical_evidence,
@@ -530,6 +537,7 @@ class UnifiedReportGenerator:
         )
         style = (TEMPLATE_ROOT / "unified.css").read_text(encoding="utf-8")
         script = (TEMPLATE_ROOT / "unified.js").read_text(encoding="utf-8")
+        model_ready = perf_counter()
         html = self.environment.get_template("unified.html").render(
             model=model, inline_style=style, inline_script=script
         )
@@ -572,6 +580,8 @@ class UnifiedReportGenerator:
                 "reportDigest": digest,
                 "reportModelDigest": model["integrity"]["reportModelDigest"],
                 "endpointCount": len(model["endpoints"]),
+                "modelBuildSeconds": model_ready - started,
+                "renderAndPersistSeconds": perf_counter() - model_ready,
             },
         )
         return output
@@ -1037,6 +1047,7 @@ def _cve_relationships(
                         "affectedVersionRange": str(
                             cve.get("affectedVersionRange", "")
                         ),
+                        "versionConstraints": cve.get("versionConstraints", []),
                         "knownExploited": bool(cve.get("cisaKev", False)),
                         "priority": cve.get("priority", cve.get("priorityLevel")),
                         "software": _product_label(software),

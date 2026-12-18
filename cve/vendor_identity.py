@@ -13,6 +13,10 @@ DELL_PRODUCTS = {
     "dell supportassist for home pcs": "dell-supportassist-home",
     "dell supportassist for business pcs": "dell-supportassist-business",
     "dell supportassist remediation": "dell-supportassist-remediation",
+    "dell supportassist os recovery": "dell-supportassist-os-recovery",
+    "supportassist os recovery": "dell-supportassist-os-recovery",
+    "dell supportassist os recovery plugin": "dell-supportassist-os-recovery-plugin",
+    "dell supportassist os recovery plugin for dell update": "dell-supportassist-os-recovery-plugin",
     "dell pair": "dell-pair",
     "dell power manager service": "dell-power-manager-service",
     "dell digital delivery services": "dell-digital-delivery-services",
@@ -37,9 +41,11 @@ NVIDIA_VENDORS = frozenset({"nvidia", "nvidia corporation", "nvidia corp."})
 # These are public catalog queries shared by every refresh. Keep the scope small
 # enough to finish paging without sending any observed software to ENISA.
 EUVD_QUERIES = (("Node.js", "Node.js"), ("Dell Command Update", ""),
-                ("Dell Pair", ""), ("NVIDIA App", ""), ("GeForce Experience", ""))
+                ("Dell Pair", ""), ("NVIDIA App", ""), ("GeForce Experience", ""),
+                ("Dell SupportAssist OS Recovery", ""), ("Dell SupportAssist Remediation", ""), ("NVIDIA FrameView SDK", ""))
 EUVD_FAMILIES = frozenset({"nodejs", "dell-command-update", "dell-command-update-universal", "dell-pair",
-                           "nvidia-app", "nvidia-geforce-experience"})
+                           "nvidia-app", "nvidia-geforce-experience", "nvidia-frameview-sdk",
+                           "dell-supportassist-remediation", "dell-supportassist-os-recovery", "dell-supportassist-os-recovery-plugin"})
 
 
 def advisory_family(vendor, product):

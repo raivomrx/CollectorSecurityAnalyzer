@@ -8,6 +8,7 @@ from cve.discovery_advisories import cvss_fields
 from cve.discovery_identity import NUGET_RUNTIME_PACKAGES
 from cve.discovery_snapshot import CVE_ID, safe_https
 from software.dotnet_releases import sdk_band, windows_fixed_release
+from software.ecosystem import VERSION_SCHEMES, canonical_package
 
 
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}")
@@ -124,15 +125,16 @@ def msrc_records(document, document_id):
                                                   *(source for target in targets for source in target["releaseMetadata"])}), targets=targets)
 
 
-def _package(item, *, ecosystem):
+def _package(item):
     identity = item.get("package") or {}
-    name = str(identity.get("name", "")).casefold()
-    if str(identity.get("ecosystem", "")).casefold() != ecosystem or name not in NUGET_RUNTIME_PACKAGES:
-        return None
+    name = str(identity.get("name", ""))
+    ecosystem = str(identity.get("ecosystem", "")).casefold()
+    ecosystem = "pypi" if ecosystem == "pip" else ecosystem
+    key = name.casefold() if ecosystem == "nuget" and name.casefold() in NUGET_RUNTIME_PACKAGES else canonical_package(ecosystem, name)
     purl = identity.get("purl")
-    if purl and str(purl).casefold() != "pkg:nuget/" + name:
+    if not key or purl and str(purl).casefold() != f"pkg:{ecosystem}/" + name.casefold():
         return None
-    return name
+    return key, ecosystem
 
 
 def _package_records(provider, record, targets, ids, date_fields, metrics, links):
@@ -174,9 +176,10 @@ def osv_records(record):
     advisory_id = record["id"]
     targets = defaultdict(list)
     for affected in record.get("affected", []):
-        package = _package(affected, ecosystem="nuget")
-        if not package:
+        scoped = _package(affected)
+        if not scoped:
             continue
+        package, ecosystem = scoped
         extra = affected.get("ecosystem_specific") or {}
         conditions = ["Review ecosystem-specific conditions"] if extra else []
         rows = list(_osv_intervals(affected.get("ranges", [])))
@@ -184,7 +187,8 @@ def osv_records(record):
         if versions or not rows:
             rows.append({"versions": versions, "exactVersionFallback": bool(rows)})
         for row in rows:
-            targets[package].append(dict(package=package, ecosystem="NuGet", conditions=conditions,
+            targets[package].append(dict(package=package, ecosystem="NuGet" if ecosystem == "nuget" else ecosystem,
+                                         scheme=VERSION_SCHEMES.get(ecosystem, "dotnet-release"), conditions=conditions,
                                          ecosystemConditions=extra, **row))
     metrics = next((row.get("score") for row in record.get("severity", []) if row.get("type") in {"CVSS_V3", "CVSS_V4"}), None)
     links = _references([row.get("url") for row in record.get("references", [])], f"https://osv.dev/vulnerability/{advisory_id}")
@@ -217,10 +221,12 @@ def github_records(record):
     advisory_id = record["ghsa_id"]
     targets = defaultdict(list)
     for affected in record.get("vulnerabilities", []):
-        if not (package := _package(affected, ecosystem="nuget")):
+        if not (scoped := _package(affected)):
             continue
+        package, ecosystem = scoped
         functions = affected.get("vulnerable_functions") or []
-        targets[package].append(dict(package=package, ecosystem="NuGet", fixed=affected.get("first_patched_version"),
+        targets[package].append(dict(package=package, ecosystem="NuGet" if ecosystem == "nuget" else ecosystem,
+            scheme=VERSION_SCHEMES.get(ecosystem, "dotnet-release"), fixed=affected.get("first_patched_version"),
             conditions=["Verify vulnerable function usage"] if functions else [], vulnerableFunctions=functions,
             **_github_interval(affected.get("vulnerable_version_range") or "")))
     severities = record.get("cvss_severities") or {}

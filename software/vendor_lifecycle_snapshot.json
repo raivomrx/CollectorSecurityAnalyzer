@@ -1,12 +1,12 @@
 {
-  "checkedOn": "2026-12-15",
+  "checkedOn": "2026-12-18",
   "feeds": {
     "dotnet": {
       "sha256": "6957788d49c58d22bf577e8a0314e9d4341c4ca66f9989c3f1e60ff0d4fd1eba",
       "url": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json"
     },
     "dotnetSupplement": {
-      "sha256": "947b19ba76b561bc4b56a597f307fc4640db3267af833e8c8766ae7b48abebdb",
+      "sha256": "38b0f48cfa1ba27f741c064ff3ff19af1081ac35e5d2c401a54ccc0e60f87c4b",
       "url": "https://endoflife.date/api/v1/products/dotnet/"
     },
     "nodejs": {
@@ -14,7 +14,7 @@
       "url": "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
     },
     "nodejsSupplement": {
-      "sha256": "9b56f74a31ca65e0fd3106546e8916ca8a9e78e26f9fa098d3fb93504b448564",
+      "sha256": "0458d6ae48e4411477e6677c3bbe68aaa68cd091e070d89553fc45629e9b45e6",
       "url": "https://endoflife.date/api/v1/products/nodejs/"
     }
   },
