@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +28,8 @@ from csa_console.receipts import sign_receipt
 from csa_console.serde import model_to_dict
 from csa_console.sessions import AssessmentSessionService, SessionError
 from csa_console.storage import AssessmentStorage
+
+LOGGER = logging.getLogger(__name__)
 
 
 class SubmissionRejected(ValueError):
@@ -239,7 +242,9 @@ class SubmissionService:
                 "accepted",
                 f"{submission_id}.csa.zip",
             )
-            quarantine_path.replace(accepted_path)
+            receipt_components = ("submissions", "accepted", f"{submission_id}.receipt.json")
+            receipt_path = self.storage.path(assessment_id, *receipt_components)
+            received_at = utc_text()
             index.append(
                 {
                     "assessmentId": assessment_id,
@@ -250,60 +255,68 @@ class SubmissionService:
                     "transportDigest": received_digest,
                     "transport": "HTTPS",
                     "state": SubmissionState.EVIDENCE_ACCEPTED.value,
-                    "receivedAt": utc_text(),
+                    "receivedAt": received_at,
                     "sourceAddressHash": sha256_bytes(
                         source_address.encode("utf-8")
                     ),
                 }
             )
             index.sort(key=lambda item: str(item["submissionId"]))
-            self.storage.write_json(
-                assessment_id, ("submissions", "index.json"), {"items": index}
-            )
-            self.sessions.record_token_use(session)
-        receipt_unsigned: dict[str, Any] = {
-            "assessmentId": assessment_id,
-            "sessionId": session_id,
-            "submissionId": submission_id,
-            "receivedAt": utc_text(),
-            "packageDigest": package.package_digest,
-            "validationStatus": "ACCEPTED",
-            "serverReceiptId": random_id("RCP-"),
-            "cleanupConfirmed": None,
-        }
-        if not session.tls_private_key_path:
-            raise RuntimeError("Session receipt signing key is unavailable")
-        receipt_unsigned["serverSignature"] = sign_receipt(
-            receipt_unsigned, session.tls_private_key_path
-        )
-        receipt = SubmissionReceipt(
-            assessment_id=assessment_id,
-            session_id=session_id,
-            submission_id=submission_id,
-            received_at=str(receipt_unsigned["receivedAt"]),
-            package_digest=package.package_digest,
-            validation_status="ACCEPTED",
-            server_receipt_id=str(receipt_unsigned["serverReceiptId"]),
-            server_signature=str(receipt_unsigned["serverSignature"]),
-        )
-        self.storage.write_json(
-            assessment_id,
-            ("submissions", "accepted", f"{submission_id}.receipt.json"),
-            model_to_dict(receipt),
-        )
+            try:
+                unsigned_receipt = {
+                    "assessmentId": assessment_id,
+                    "sessionId": session_id,
+                    "submissionId": submission_id,
+                    "receivedAt": received_at,
+                    "packageDigest": package.package_digest,
+                    "validationStatus": "ACCEPTED",
+                    "serverReceiptId": random_id("RCP-"),
+                    "cleanupConfirmed": None,
+                }
+                if not session.tls_private_key_path:
+                    raise RuntimeError("Session receipt signing key is unavailable")
+                receipt = SubmissionReceipt(
+                    assessment_id=assessment_id,
+                    session_id=session_id,
+                    submission_id=submission_id,
+                    received_at=received_at,
+                    package_digest=package.package_digest,
+                    validation_status="ACCEPTED",
+                    server_receipt_id=unsigned_receipt["serverReceiptId"],
+                    server_signature=sign_receipt(unsigned_receipt, session.tls_private_key_path),
+                )
+                receipt_value = model_to_dict(receipt)
+                quarantine_path.replace(accepted_path)
+                self.storage.write_json(assessment_id, receipt_components, receipt_value)
+                # The index publishes acceptance only after the package, receipt
+                # and enrollment accounting have been persisted.
+                self.sessions.record_token_use(session)
+                self.storage.write_json(
+                    assessment_id, ("submissions", "index.json"), {"items": index}
+                )
+            except Exception:
+                for path in (quarantine_path, accepted_path, receipt_path):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        LOGGER.warning("CSA-SUB-STAGING-CLEANUP-FAILED submission=%s", submission_id)
+                raise
         from csa_console.trust_receipts import record_accepted_provenance
-        record_accepted_provenance(self.storage, session, package, model_to_dict(receipt), "HTTPS")
-        self._audit(assessment_id).append(
-            "submission_accepted",
-            {
-                "stage": "EVIDENCE_ACCEPTED", "eventClass": "ACCEPTED",
-                "repeatEndpoint": repeat_endpoint,
-                "sessionId": session_id,
-                "submissionId": submission_id,
-                "packageDigest": package.package_digest,
-                "receiptId": receipt.server_receipt_id,
-            },
-        )
+        record_accepted_provenance(self.storage, session, package, receipt_value, "HTTPS")
+        try:
+            self._audit(assessment_id).append(
+                "submission_accepted",
+                {
+                    "stage": "EVIDENCE_ACCEPTED", "eventClass": "ACCEPTED",
+                    "repeatEndpoint": repeat_endpoint,
+                    "sessionId": session_id,
+                    "submissionId": submission_id,
+                    "packageDigest": package.package_digest,
+                    "receiptId": receipt.server_receipt_id,
+                },
+            )
+        except (OSError, ValueError):
+            LOGGER.warning("CSA-AUDIT-WRITE-FAILED stage=EVIDENCE_ACCEPTED submission=%s", submission_id)
         return receipt, package, accepted_path
 
     def list_submissions(self, assessment_id: str) -> list[dict[str, Any]]:

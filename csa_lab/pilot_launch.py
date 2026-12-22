@@ -21,6 +21,7 @@ from csa_console.canonical import sha256_bytes, sha256_file
 from csa_console.distribution import DistributionDenied
 from csa_console.trusted_grants import TrustedGrantStore
 from csa_console.sessions import AssessmentSessionService, _parse_utc
+from csa_console.submission import SubmissionService
 from csa_console.network import source_is_allowed
 from csa_console.file_security import restrict_directory
 from csa_lab.assessor_pilot import AssessorAuthority, bootstrap_directory, clear_private_session_files
@@ -267,7 +268,13 @@ class PilotLaunchService:
             launch=db.execute("SELECT * FROM pilot_launches WHERE envelopeId=?",(identifier,)).fetchone()
         if grant is None:
             raise ValueError("PILOT_HANDOFF_UNKNOWN")
-        received=bool(grant["submissionId"] and self.storage.path(self.assessment_id,"submissions","accepted",grant["submissionId"]+".receipt.json").is_file())
+        submission_id = grant["submissionId"]
+        received = bool(
+            submission_id
+            and any(row.get("submissionId") == submission_id for row in
+                    SubmissionService(self.storage).list_submissions(self.assessment_id))
+            and self.storage.path(self.assessment_id, "submissions", "accepted", f"{submission_id}.receipt.json").is_file()
+        )
         expired=grant["expiresAt"]<=time.time()
         current=AssessmentSessionService(self.storage).load_session(self.assessment_id,self.session_id)
         session_active=current.status.value=="OPEN" and _parse_utc(current.expires_at).timestamp()>time.time()

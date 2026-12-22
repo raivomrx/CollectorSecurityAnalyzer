@@ -11,6 +11,7 @@ import unittest
 import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import requests
 
@@ -294,6 +295,41 @@ class CapabilityAndSessionTests(Sprint5TestCase):
 
 class SubmissionSecurityTests(Sprint5TestCase):
     """Verify nonce, integrity, source and replay controls."""
+
+    def test_interrupted_persistence_does_not_publish_acceptance(self) -> None:
+        service = SubmissionService(self.storage)
+        assessment_id = self.assessment.assessment_id
+        session_id = self.session.session_id
+        write_json = self.storage.write_json
+        for stage in ("signing", "receipt", "index"):
+            with self.subTest(stage=stage):
+                submission_id = f"SUB-INTERRUPTED-{stage}"
+                nonce = service.request_nonce(assessment_id, session_id, submission_id, self.token, "127.0.0.1")
+                arguments = dict(
+                    assessment_id=assessment_id, session_id=session_id, submission_id=submission_id,
+                    enrollment_token=self.token, nonce=nonce, source_address="127.0.0.1",
+                    archive_bytes=self.package(submission_id, nonce).read_bytes(),
+                )
+
+                def interrupted_write(assessment, components, value):
+                    if ((stage == "receipt" and components[-1].endswith(".receipt.json"))
+                            or (stage == "index" and components == ("submissions", "index.json"))):
+                        raise OSError("Synthetic persistence interruption")
+                    return write_json(assessment, components, value)
+
+                interruption = (
+                    patch("csa_console.submission.sign_receipt", side_effect=OSError("Synthetic signing interruption"))
+                    if stage == "signing" else patch.object(self.storage, "write_json", side_effect=interrupted_write)
+                )
+                with interruption, self.assertRaises(OSError):
+                    service.accept(**arguments)
+
+                self.assertEqual(service.list_submissions(assessment_id), [])
+                for area, suffix in (("quarantine", ".csa.zip"), ("accepted", ".csa.zip"), ("accepted", ".receipt.json")):
+                    self.assertFalse(self.storage.path(assessment_id, "submissions", area, submission_id + suffix).exists())
+                with self.assertRaises(SubmissionRejected) as rejected:
+                    service.accept(**arguments)
+                self.assertEqual(rejected.exception.state.value, "REJECTED_REPLAY")
 
     def test_nonce_package_acceptance_and_receipt_signature(self) -> None:
         """A valid package should be accepted exactly once with a signed receipt."""
