@@ -135,6 +135,21 @@ class Audit3EnrichmentTests(unittest.TestCase):
             finding, = KnownVulnerabilitiesRule().check({}, _context(summary, enriched))
             self.assertEqual((finding.status.value, finding.severity.value), ("FAIL", "CRITICAL"))
 
+    def test_provider_status_failure_preserves_returned_evidence(self):
+        first = _assessment()
+        evidence = SourceEnrichment(first.cve.cve_id, SourceType.CNA, raw_available=True)
+
+        class BadStatus(_Provider):
+            def status(self):
+                raise RuntimeError("Status unavailable")
+
+        with self.assertLogs("cve.enrichment_service", level="ERROR"):
+            result = VulnerabilityEnrichmentService([BadStatus(evidence)]).enrich_summary(_summary([first]))
+        self.assertIn(evidence, result.assessments[0].source_enrichments)
+        provider, = result.provider_statuses
+        self.assertEqual((provider.checked, provider.state, provider.succeeded), (1, "PARTIAL", False))
+        self.assertFalse(result.enrichment_complete)
+
     def test_second_endpoint_reuses_catalog_and_rechecks_local_version(self):
         first = _assessment()
         fixed = replace(first, applicability=Status.NOT_AFFECTED,

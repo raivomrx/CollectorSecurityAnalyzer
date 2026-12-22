@@ -305,7 +305,12 @@ def _provider_result(provider, cve_id, signal):
     result = provider.enrich(cve_id, cancel_event=signal) if isinstance(provider, CveProgramProvider) else provider.enrich(cve_id)
     if result is not None and result.cve_id != cve_id:
         raise ValueError("Enrichment record ID mismatch")
-    return result, provider.status()
+    try:
+        status = provider.status()
+    except Exception:
+        LOGGER.exception("CVE enrichment provider status failed")
+        status = ProviderStatus(provider.name, True, False, False, 0, "Provider status unavailable")
+    return result, status
 
 
 def _merge_provider_status(
@@ -321,7 +326,7 @@ def _merge_provider_status(
         state.missing += evidence is None
     state.used_stale_cache = state.used_stale_cache or status.used_stale_cache
     state.records_loaded = max(state.records_loaded, status.records_loaded)
-    state.partial = state.partial or getattr(status, "partial", False)
+    state.partial = state.partial or status.partial or bool(evidence and evidence.warnings)
     if status.error_message:
         state.succeeded = False
         state.errors.append(status.error_message)

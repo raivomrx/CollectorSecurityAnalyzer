@@ -28,7 +28,7 @@ The supplied source ZIP matched the audit SHA-256 `9ca8811b0550f843bb3809bfcc9e6
 
 ## Verification and delivery
 
-The audit baseline reproduced the invalid-catalogue overwrite, mismatched KEV count, discovery conflict classification and weight-dependent priority. The bounded command-line timeout is now explicit, and the synthetic timeout and cancellation tests assert that results remain visible. Exact installer and HOME/LAB verification are tracked below as separate from code-level regressions.
+The audit baseline reproduced the invalid-catalogue overwrite, mismatched KEV count, discovery conflict classification and weight-dependent priority. The bounded command-line timeout is now explicit. The synthetic timeout and cancellation tests assert that results remain visible. The full suite also found a case where reading provider status failed after a CNA record had already been returned. The added regression verifies that the record survives and provider coverage stays partial.
 
 ```powershell
 python -W error::ResourceWarning -m unittest tests.test_audit3 -v
