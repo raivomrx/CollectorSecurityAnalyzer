@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> None:
     _configure_logging(data_root.parent / "logs")
     service = LabApplicationService(data_root)
     service.automatic_intelligence = True
-    service.intelligence.start()
+    service.intelligence.run_while_open()
     server = LabAdminServer(service, port=args.admin_port)
     logging.getLogger(__name__).info(
         "CSA Lab local administration UI started"

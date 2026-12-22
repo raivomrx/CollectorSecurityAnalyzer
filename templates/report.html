@@ -435,8 +435,8 @@
         <div class="summary-grid compact">
           <div><span>Technical scan</span><strong>{{ "Complete" if cve_summary.scan_complete else "Incomplete" }}</strong></div>
           <div><span>Software vulnerability evaluation scope</span><strong>{{ "Complete" if cve_assessment.coverageComplete else "Incomplete" }}</strong></div>
+          <div><span>Known exploited CVEs</span><strong>{{ kev_display }}</strong>{% if kev_check.eligible %}<small>{{ kev_check.checked }} of {{ kev_check.eligible }} candidate CVE IDs checked</small>{% endif %}{% if kev_check.revision %}<small>Catalog {{ kev_check.revision }}, released {{ kev_check.catalogAt }}, retrieved {{ kev_check.retrievedAt }}</small>{% endif %}</div>
           {% if cve_enrichment %}
-            <div><span>Known exploited CVEs</span><strong>{{ cve_enrichment.unique_known_exploited_cves }}</strong></div>
             <div><span>Known exploited software/CVE matches</span><strong>{{ cve_enrichment.known_exploited_assessment_count }}</strong></div>
             <div><span>Known ransomware CVEs</span><strong>{{ cve_enrichment.unique_ransomware_cves }}</strong></div>
             <div><span>Ransomware software/CVE matches</span><strong>{{ cve_enrichment.ransomware_assessment_count }}</strong></div>
@@ -469,10 +469,12 @@
                 {{ status.provider }}:
                 {% if not status.enabled %}
                   disabled
-                {% elif status.partial %}
-                  partial
                 {% elif status.used_stale_cache %}
                   stale cache
+                {% elif status.state == "NOT_FOUND" %}
+                  record unavailable (completed lookup)
+                {% elif status.partial %}
+                  {{ (status.state or "partial")|replace("_", " ")|lower }}
                 {% elif status.succeeded %}
                   available
                 {% else %}

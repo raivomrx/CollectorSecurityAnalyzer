@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from cve.enrichment_models import ExploitationStatus, RansomwareUse, SsvcExploitation
+from cve.enrichment_models import ApplicabilityResolutionStatus, ExploitationStatus, RansomwareUse, SsvcExploitation
 from cve.models import ApplicabilityStatus, CveAssessment
 from cve.provenance import ConflictType, DataConflict
 
@@ -45,6 +45,11 @@ DEFAULT_WEIGHTS = {
 }
 
 
+def kev_priority_basis(verify: bool) -> str:
+    return ("Verify applicability of a CISA KEV vulnerability" if verify
+            else "Confirmed affected CVE is listed in CISA KEV")
+
+
 def calculate_priority(
     assessment: CveAssessment,
     exploitation_status: ExploitationStatus,
@@ -54,6 +59,7 @@ def calculate_priority(
     adp_exploitation_evidence: bool = False,
     adp_exploitation_status: SsvcExploitation = SsvcExploitation.UNKNOWN,
     weights: dict[str, Any] | None = None,
+    resolution: ApplicabilityResolutionStatus | None = None,
 ) -> VulnerabilityPriority:
     """Calculate a deterministic vulnerability priority."""
 
@@ -105,6 +111,12 @@ def calculate_priority(
         reasons.append("Source conflict requires manual review")
     score = max(0, score)
 
+    conflict = (resolution == ApplicabilityResolutionStatus.SOURCE_CONFLICT
+                or assessment.reason_code == "SOURCE_CONFLICT"
+                or any(item.conflict_type == ConflictType.AFFECTED_VERSION_DISAGREEMENT for item in manual_conflicts))
+    confirmed = assessment.applicability == ApplicabilityStatus.AFFECTED or resolution == ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED
+    if exploitation_status == ExploitationStatus.KNOWN_EXPLOITED and (confirmed or conflict):
+        return VulnerabilityPriority(PriorityLevel.P1_IMMEDIATE, score, [kev_priority_basis(conflict), *reasons])
     if _requires_manual_review(assessment, manual_conflicts):
         return VulnerabilityPriority(PriorityLevel.MANUAL_REVIEW, score, reasons)
     if score >= 70:

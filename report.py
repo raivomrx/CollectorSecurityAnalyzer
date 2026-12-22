@@ -58,8 +58,16 @@ def generate_html_report(
     """Generate an HTML audit report from analyzer results."""
 
     output = Path(output_path)
-    from cve.status import scan_metadata
-    cve_assessment = scan_metadata(cve_summary, software_inventory.collection_status) if cve_summary is not None else None
+    from dataclasses import replace
+    from cve.enrichment_service import kev_check, resolved_assessments
+    from cve.status import kev_display, scan_metadata
+    cve_assessment = scan_metadata(cve_summary, software_inventory.collection_status, cve_enrichment) if cve_summary is not None else None
+    kev = kev_check(cve_enrichment, cve_assessment and cve_assessment["coverageComplete"])
+    if cve_summary is not None and cve_enrichment is not None:
+        rows = resolved_assessments(cve_summary, cve_enrichment)
+        cve_summary = replace(cve_summary, assessments=rows,
+                              confirmed_vulnerabilities=sum(row.applicability.value == "AFFECTED" for row in rows),
+                              possible_vulnerabilities=sum(row.applicability.value == "POSSIBLY_AFFECTED" for row in rows))
     output.parent.mkdir(parents=True, exist_ok=True)
     _copy_stylesheet(output.parent)
     _copy_script(output.parent)
@@ -94,6 +102,8 @@ def generate_html_report(
         cve_summary=cve_summary,
         cve_assessment=cve_assessment,
         cve_enrichment=cve_enrichment,
+        kev_check=kev,
+        kev_display=kev_display(cve_enrichment.unique_known_exploited_cves if cve_enrichment else 0, kev["state"]),
         compliance_summary=compliance_summary,
         framework_evaluations=framework_evaluations,
         cve_rows=_visible_cve_rows(cve_summary),
@@ -242,7 +252,7 @@ def _visible_enriched_cve_rows(cve_enrichment: EnrichedCveScanSummary | None) ->
 
     if cve_enrichment is None:
         return []
-    return cve_enrichment.assessments
+    return [item for item in cve_enrichment.assessments if item.effective_applicability.value != "NOT_AFFECTED"]
 
 
 def _first_value(data: dict[str, Any], *paths: str) -> Any:

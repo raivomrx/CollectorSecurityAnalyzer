@@ -140,7 +140,7 @@ class BitLockerReportBoundaryTests(Sprint5TestCase):
         html = generator.generate(assessment).read_text(encoding="utf-8")
         self.assertIn("ON — Shell indication", html)
         self.assertIn("OFF — Shell field heuristic; verify", html)
-        self.assertIn("BitLocker Shell indication: 1 ON / 1 OFF", html)
+        self.assertIn("BitLocker Shell indication: 1 ON · 1 OFF indication awaiting verification", html)
         self.assertIn("XtsAes128", html)
         self.assertEqual(model["executiveEndpointMetrics"]["bitLockerNotEnabledEndpoints"], 2)
         self.assertEqual(model["executiveEndpointMetrics"]["bitLockerAttentionEndpoints"], 3)

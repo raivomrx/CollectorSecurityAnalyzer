@@ -303,7 +303,7 @@ class CpeResolver:
         query = str(alias.get("query") or software.normalized_product).strip()
         identity = f"{software.normalized_vendor}|{software.normalized_product}|{query}".casefold()
         # Raw catalog entries are always ranked again under current rules.
-        trace["resolverRulesVersion"] = "5.7.0.3"
+        trace["resolverRulesVersion"] = "5.7.1"
         trace["identityRulesDigest"] = hashlib.sha256(json.dumps(alias, sort_keys=True).encode()).hexdigest()
         cache = getattr(self.client, "cache", None)
         catalog_record = getattr(cache, "get_cpe_catalog_record", None)
@@ -371,6 +371,10 @@ class CpeResolver:
                 continue
             seen.add(cpe_name)
             parsed = parse_cpe23_components(cpe_name)
+            if parsed and parsed.vendor == "mozilla" and parsed.product in {"firefox", "firefox_esr"}:
+                esr = parsed.product == "firefox_esr" or parsed.sw_edition == "esr"
+                if esr != (software.normalized_product.casefold() == "mozilla firefox esr"):
+                    continue
             title = _read_title(cpe)
             confidence, reason = _identity_confidence(software, parsed, title, alias)
             diagnostic = {

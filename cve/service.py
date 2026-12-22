@@ -632,7 +632,12 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
     if not rows and not nvd:
         return rows
     completed_sources = {lookup["provider"] for lookup in lookups if lookup["status"] == "COMPLETE"}
-    alternate = discovered and any(row.cve.source_identifier in completed_sources for row in discovered.rows)
+    alternate = discovered and (
+        any(lookup["status"] in {"COMPLETE", "EMPTY"} and lookup.get("applicabilityScopeComplete") is True
+            for lookup in discovered.lookups)
+        or any(row.cve.source_identifier in completed_sources and row.applicability == ApplicabilityStatus.AFFECTED
+               for row in discovered.rows)
+    )
     complete_lookup = status in {"COMPLETE", "EMPTY"} or alternate
     prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
     _complete_evaluation(evaluation, rows, strict=True)
@@ -641,6 +646,8 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
         if prior[0] == "COMPLETED":
             evaluation.terminal_status = "PARTIAL"
         evaluation.version_evaluation_status = "PARTIAL"
+        if evaluation.cve_result_status == "NO_KNOWN_VULNERABILITIES":
+            evaluation.cve_result_status = "NOT_EVALUATED"
     if evaluation.terminal_status == "COMPLETED":
         evaluation.failure_stage = None
         evaluation.failure_reason = None

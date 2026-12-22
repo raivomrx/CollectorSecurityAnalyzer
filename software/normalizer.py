@@ -29,6 +29,7 @@ PRODUCT_PATTERNS = (
     (r"^vlc media player\b", "VLC media player"),
     (r"^irfanview(?:\s+[\d.]+)?\b", "IrfanView"),
     (r"^xampp\b", "XAMPP"),
+    (r"^(?:mozilla )?firefox(?:\s+[0-9]+(?:\.[0-9]+){1,3})?\s+(?:esr|extended support release)\b", "Mozilla Firefox ESR"),
     (r"^mozilla firefox\b", "Mozilla Firefox"),
     (r"^7-zip\b", "7-Zip"),
     (r"^teamviewer\b", "TeamViewer"),

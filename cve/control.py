@@ -9,19 +9,22 @@ _BACKGROUND_SLOTS=threading.BoundedSemaphore(4)
 
 def interruptible_call(action,cancel_event,timeout=60):
     """Bound a provider task without publishing a late cancelled result."""
-    if cancel_event is None:return action(None)
+    control=AnalysisControl(cancel_event,time.monotonic()+timeout)
+    control.check()
     if not _BACKGROUND_SLOTS.acquire(blocking=False):
         raise NvdRequestError("Provider task capacity is busy; retry incomplete analysis")
     done=threading.Event();result={};stop=threading.Event()
     class Combined:
-        def is_set(self):return stop.is_set() or cancel_event.is_set()
+        def is_set(self):return stop.is_set() or (cancel_event is not None and cancel_event.is_set())
+        def wait(self,delay):
+            stop.wait(delay)
+            return self.is_set()
     def run():
         try:result['value']=action(Combined())
         except Exception as error:result['error']=error
         finally:_BACKGROUND_SLOTS.release();done.set()
     try:threading.Thread(target=run,name='CSA-provider-task',daemon=True).start()
     except RuntimeError:_BACKGROUND_SLOTS.release();raise
-    control=AnalysisControl(cancel_event,time.monotonic()+timeout)
     try:
         while not done.wait(.1):control.check()
         control.check()

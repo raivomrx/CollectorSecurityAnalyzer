@@ -18,6 +18,9 @@ _MSI = re.compile(r"(3\.[0-9]{1,2})\.([0-9]{3,5})(?:\.0)?")
 _PYTHON_TITLE = re.compile(r"Python (3\.[0-9]{1,2}\.[0-9]{1,2}(?:(?:a|b|rc)[0-9]{1,2})?)(?: Core Interpreter)?(?: \((?:32-bit|64-bit|ARM64)\))?", re.I)
 _SEMVER = re.compile(r"((?:0|[1-9][0-9]{0,11})(?:\.(?:0|[1-9][0-9]{0,11})){2})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 _OPENSSL = re.compile(r"(1\.[0-9]{1,3}\.[0-9]{1,3})([a-z]{0,4})")
+_JAVA8_TITLE = re.compile(r"Java 8(?: Update ([1-9][0-9]{0,4}))?(?: \((?:32|64)-bit\))?", re.I)
+_JAVA8_MSI = re.compile(r"8\.0\.([1-9][0-9]{0,4})0\.[0-9]{1,4}")
+_JAVA8_RELEASE = re.compile(r"(?:1\.8\.0_|8u)([1-9][0-9]{0,4})(?:-b[0-9]{1,4})?", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +87,15 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
             return VersionEvidence(version, version, "cpython", "DISPLAY_VERSION")
     if vendor.casefold() in {"openssl", "openssl software foundation"} and product.casefold() == "openssl" and _OPENSSL.fullmatch(version):
         return VersionEvidence(version, version, "openssl", "OPENSSL_LEGACY_RELEASE")
+    if vendor.casefold() in {"oracle", "oracle corporation", "oracle america, inc."} and (title := _JAVA8_TITLE.fullmatch(product)):
+        registration = _JAVA8_MSI.fullmatch(version)
+        release = _JAVA8_RELEASE.fullmatch(version)
+        if registration and title[1] == registration[1]:
+            return VersionEvidence(version, f"8u{registration[1]}", "java8-update", "ORACLE_JRE8_REGISTRATION")
+        if release and title[1] in {None, release[1]}:
+            return VersionEvidence(version, f"8u{release[1]}", "java8-update", "ORACLE_JRE8_RELEASE")
+        return VersionEvidence(version, None, "java8-update", "ORACLE_JRE8_REGISTRATION",
+                               "VERSION_SOURCE_CONFLICT" if title[1] and (registration or release) else "VERSION_SCHEME_UNSUPPORTED")
     return VersionEvidence(version, version, "numeric", "DISPLAY_VERSION")
 
 
@@ -120,6 +132,9 @@ def _numeric_parts(value: str) -> tuple[int, ...] | None:
 
 @lru_cache(maxsize=4096)
 def _scheme_key(value: str, scheme: str) -> tuple | None:
+    if scheme == "java8-update":
+        match = _JAVA8_RELEASE.fullmatch(value)
+        return (int(match[1]),) if match else None
     if scheme == "pep440" and len(value) <= 128:
         from software.ecosystem import pep440_version
         return pep440_version(value)

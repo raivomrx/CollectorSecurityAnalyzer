@@ -605,6 +605,8 @@ def _kev_payload() -> dict:
 
     return {
         "catalogVersion": "2026.1",
+        "dateReleased": "2026-01-01T00:00:00Z",
+        "count": 2,
         "vulnerabilities": [
             {
                 "cveID": "CVE-2026-0001",
@@ -617,7 +619,6 @@ def _kev_payload() -> dict:
                 "knownRansomwareCampaignUse": "Known",
                 "cwes": ["CWE-79"],
             },
-            {"cveID": "CVE-2026-0001", "vulnerabilityName": "Duplicate"},
             {"cveID": "CVE-2026-0002", "knownRansomwareCampaignUse": "FutureValue"},
         ],
     }

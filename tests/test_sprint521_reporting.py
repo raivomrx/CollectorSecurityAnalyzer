@@ -174,7 +174,8 @@ class RiskCorrectnessTests(unittest.TestCase):
         }])
         summary = _endpoint_cve_summary(endpoint)
         self.assertEqual(summary["criticalUniqueCves"], 0)
-        self.assertEqual(summary["cisaKevUniqueCves"], 0)
+        self.assertEqual(summary["cisaKevUniqueCves"], 1)
+        self.assertEqual(summary["cisaKevCveIds"], ["CVE-2026-0004"])
 
 
 class CveSemanticsTests(unittest.TestCase):

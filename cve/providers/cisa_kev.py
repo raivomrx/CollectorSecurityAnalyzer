@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -11,6 +12,9 @@ from typing import Any
 
 import requests
 
+from csa_console.canonical import write_canonical_json
+from cve.discovery_snapshot import CVE_ID, utc_date
+from cve.exceptions import CveScanCancelled
 from cve.enrichment_models import (
     ExploitationStatus,
     KevRecord,
@@ -25,6 +29,24 @@ from cve.providers.base import VulnerabilityDataProvider
 LOGGER = logging.getLogger(__name__)
 DEFAULT_KEV_FEED_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 DEFAULT_KEV_CACHE_PATH = Path(__file__).resolve().parents[2] / "cache" / "cisa_kev_cache.json"
+MAX_KEV_BYTES = 8 * 1024 * 1024
+
+
+def validate_kev_catalog(data: Any) -> None:
+    """Validate a complete CISA catalog before it can establish absence or replace a cache."""
+    if not isinstance(data, dict):
+        raise ValueError("Invalid CISA KEV catalog")
+    rows = data.get("vulnerabilities")
+    released = utc_date(data.get("dateReleased"))
+    revision = data.get("catalogVersion")
+    if (not isinstance(rows, list) or not rows or len(rows) > 20000 or type(data.get("count")) is not int
+            or data["count"] != len(rows) or released is None or released > datetime.now(timezone.utc)
+            or not isinstance(revision, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", revision)):
+        raise ValueError("Invalid CISA KEV catalog scope")
+    ids = {row["cveID"] for row in rows if isinstance(row, dict) and isinstance(row.get("cveID"), str)
+           and CVE_ID.fullmatch(row["cveID"])}
+    if len(ids) != len(rows):
+        raise ValueError("Invalid or duplicate CISA KEV IDs")
 
 
 @dataclass(slots=True)
@@ -52,6 +74,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
         cache_path: str | Path = DEFAULT_KEV_CACHE_PATH,
         timeout: int = 30,
         offline_only: bool = False,
+        refresh: bool = False,
     ) -> None:
         """Create a CISA KEV provider."""
 
@@ -63,6 +86,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
         self.cache_path = Path(cache_path)
         self.timeout = timeout
         self.offline_only = offline_only
+        self.refresh = refresh
         self._catalog: KevCatalog | None = None
         self._status = ProviderStatus(self.name, enabled, False, False, 0, None)
 
@@ -102,6 +126,10 @@ class CisaKevProvider(VulnerabilityDataProvider):
             warnings=warnings,
         )
 
+    def prepare(self, cancel_event=None, *, cached_only=False) -> None:
+        """Pin a validated catalog before looking up the assessment's CVE IDs."""
+        self._load_catalog(cancel_event, cached_only=cached_only)
+
     def status(self) -> ProviderStatus:
         """Return provider status."""
 
@@ -115,9 +143,9 @@ class CisaKevProvider(VulnerabilityDataProvider):
             return ExploitationStatus.UNKNOWN
         if cve_id.upper() in catalog.records:
             return ExploitationStatus.KNOWN_EXPLOITED
-        return ExploitationStatus.NO_KEV_EVIDENCE
+        return ExploitationStatus.UNKNOWN if catalog.used_stale_cache else ExploitationStatus.NO_KEV_EVIDENCE
 
-    def _load_catalog(self) -> KevCatalog:
+    def _load_catalog(self, cancel_event=None, *, cached_only=False) -> KevCatalog:
         """Load and cache the KEV catalog once."""
 
         if self._catalog is not None:
@@ -127,13 +155,12 @@ class CisaKevProvider(VulnerabilityDataProvider):
             return self._catalog
 
         cached = self._read_cache()
-        if cached and not _is_expired(cached.get("cached_at"), self.cache_ttl_hours):
-            self._catalog = self._parse_catalog(cached.get("data", {}), used_stale_cache=False)
+        if cached and (not self.refresh or cached_only or self.offline_only) and not _is_expired(cached.get("cached_at"), self.cache_ttl_hours):
+            self._catalog = self._parse_catalog(cached["data"], False, cached["cached_at"])
             return self._catalog
-        if self.offline_only:
+        if self.offline_only or cached_only:
             if cached and self.allow_stale_cache:
-                self._catalog = self._parse_catalog(cached.get("data", {}), used_stale_cache=True)
-                self._catalog.warnings.append("Using stale CISA KEV cache")
+                self._catalog = self._parse_catalog(cached["data"], _is_expired(cached["cached_at"], self.cache_ttl_hours), cached["cached_at"])
             else:
                 self._catalog = KevCatalog({}, False, False, ["Pinned KEV snapshot unavailable"])
             return self._catalog
@@ -142,30 +169,37 @@ class CisaKevProvider(VulnerabilityDataProvider):
             response = self.session.get(self.feed_url, timeout=self.timeout)
             response.raise_for_status()
             data = response.json()
-            if not isinstance(data, dict):
-                raise ValueError("KEV feed root is not an object")
-            self._write_cache(data)
-            self._catalog = self._parse_catalog(data, used_stale_cache=False)
+            validate_kev_catalog(data)
+            if cached and utc_date(data["dateReleased"]) < utc_date(cached["data"]["dateReleased"]):
+                raise ValueError("Older KEV catalog revision")
+            if cancel_event is not None and cancel_event.is_set():
+                raise CveScanCancelled("KEV refresh interrupted")
+            retrieved_at = datetime.now(timezone.utc).isoformat()
+            self._write_cache(data, retrieved_at)
+            self._catalog = self._parse_catalog(data, False, retrieved_at)
             LOGGER.info("CISA KEV catalog loaded: entries=%s", len(self._catalog.records))
             return self._catalog
-        except Exception as error:
+        except CveScanCancelled:
+            raise
+        except Exception:
+            if cancel_event is not None and cancel_event.is_set():
+                raise CveScanCancelled("KEV refresh interrupted")
             if cached and self.allow_stale_cache:
                 LOGGER.warning("Using stale CISA KEV cache")
-                self._catalog = self._parse_catalog(cached.get("data", {}), used_stale_cache=True)
-                self._catalog.warnings.append("Using stale CISA KEV cache")
-                self._status.error_message = str(error)
+                self._catalog = self._parse_catalog(cached["data"],
+                    _is_expired(cached["cached_at"], self.cache_ttl_hours), cached["cached_at"])
                 return self._catalog
 
             LOGGER.error("CISA KEV feed unavailable and no cache exists")
-            self._status = ProviderStatus(self.name, self.enabled, False, False, 0, str(error))
-            self._catalog = KevCatalog({}, False, False, [str(error)])
+            self._status = ProviderStatus(self.name, self.enabled, False, False, 0, "CISA KEV unavailable")
+            self._catalog = KevCatalog({}, False, False, ["CISA KEV unavailable"])
             return self._catalog
 
-    def _parse_catalog(self, data: dict[str, Any], used_stale_cache: bool) -> KevCatalog:
+    def _parse_catalog(self, data: dict[str, Any], used_stale_cache: bool, retrieved_at: str) -> KevCatalog:
         """Parse a KEV catalog payload."""
 
         vulnerabilities = data.get("vulnerabilities", [])
-        warnings: list[str] = []
+        warnings = ["Using stale CISA KEV cache"] if used_stale_cache else []
         records: dict[str, KevRecord] = {}
         if not isinstance(vulnerabilities, list):
             warnings.append("KEV vulnerabilities field is not a list")
@@ -190,6 +224,11 @@ class CisaKevProvider(VulnerabilityDataProvider):
             used_stale_cache=used_stale_cache,
             records_loaded=len(records),
             error_message=None,
+            partial=used_stale_cache,
+            state="STALE" if used_stale_cache else "COMPLETE",
+            revision=data["catalogVersion"],
+            catalog_at=data["dateReleased"],
+            retrieved_at=retrieved_at,
         )
         return KevCatalog(records, True, used_stale_cache, warnings)
 
@@ -199,13 +238,26 @@ class CisaKevProvider(VulnerabilityDataProvider):
         if not self.cache_path.exists():
             return None
         try:
-            data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError):
+            with self.cache_path.open("rb") as file:
+                body = file.read(MAX_KEV_BYTES + 1)
+            if len(body) > MAX_KEV_BYTES:
+                raise ValueError("Oversized KEV cache")
+            cached = json.loads(body)
+            if not isinstance(cached, dict) or not utc_date(cached.get("cached_at")):
+                raise ValueError("Invalid KEV cache timestamp")
+            if cached.get("feed_url", self.feed_url) != self.feed_url:
+                raise ValueError("KEV cache provenance differs from the configured feed")
+            if utc_date(cached["cached_at"]) > datetime.now(timezone.utc):
+                raise ValueError("Future KEV cache timestamp")
+            validate_kev_catalog(cached.get("data"))
+            return cached
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError):
             LOGGER.warning("Malformed CISA KEV cache ignored")
             return None
 
-    def _write_cache(self, data: dict[str, Any]) -> None:
+    def _write_cache(self, data: dict[str, Any], retrieved_at: str) -> None:
         """Persist KEV feed payload for later runs."""
 
         try:
@@ -213,10 +265,10 @@ class CisaKevProvider(VulnerabilityDataProvider):
             payload = {
                 "feed_url": self.feed_url,
                 "schema_version": data.get("catalogVersion") or data.get("version"),
-                "cached_at": datetime.now(timezone.utc).isoformat(),
+                "cached_at": retrieved_at,
                 "data": data,
             }
-            self.cache_path.write_text(json.dumps(payload, default=str), encoding="utf-8")
+            write_canonical_json(self.cache_path, payload)
         except OSError:
             LOGGER.warning("Unable to write CISA KEV cache")
 

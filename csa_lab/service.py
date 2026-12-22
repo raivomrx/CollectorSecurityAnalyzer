@@ -109,7 +109,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.0.6", "processId": os.getpid()},
+            {"version": "5.7.1", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -1360,7 +1360,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.0.6",
+            "applicationVersion": "5.7.1",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,
@@ -1473,7 +1473,7 @@ class LabApplicationService:
     def shutdown(self) -> None:
         """Stop all in-process listeners and remove temporary firewall rules."""
 
-        self.intelligence.stop()
+        self.intelligence.close()
         with self._lock:
             for assessment_id in list(self._servers):
                 state = self.load_state(assessment_id)

@@ -396,7 +396,7 @@ function Protect-CSAPath {
 }
 
 function Get-CSAInstalledSoftware {
-    param([scriptblock]$RegistryReader = $null)
+    param([scriptblock]$RegistryReader = $null, [System.Collections.Generic.List[object]]$CollectionErrors)
 
     $roots = @(
         @{ Path = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'; Architecture = 'x64'; Scope = 'MACHINE'; Source = 'HKLM_UNINSTALL' },
@@ -405,10 +405,18 @@ function Get-CSAInstalledSoftware {
     )
     $values = @()
     foreach ($root in $roots) {
-        $items = if ($null -ne $RegistryReader) {
-            @(& $RegistryReader $root.Path)
-        } else {
-            @(Get-ItemProperty -Path $root.Path -ErrorAction SilentlyContinue)
+        try {
+            $items = if ($null -ne $RegistryReader) {
+                @(& $RegistryReader $root.Path)
+            } elseif (Test-Path -LiteralPath $root.Path.Substring(0, $root.Path.Length - 2) -ErrorAction Stop) {
+                @(Get-ItemProperty -Path $root.Path -ErrorAction Stop)
+            } else {
+                @()
+            }
+        } catch {
+            if ($null -eq $CollectionErrors) { throw }
+            $CollectionErrors.Add((New-CSACollectionError "General" (Resolve-CSAExceptionStatus $_) "CSA-COLLECT-SOFTWARE" "An uninstall registry scope could not be read."))
+            continue
         }
         foreach ($item in $items) {
             if ($item.PSObject.Properties.Name -notcontains 'DisplayName') { continue }
@@ -439,11 +447,13 @@ function Get-CSAGeneralEvidence {
     $errors = @()
     $warnings = @()
 
+    $softwareErrors = New-Object System.Collections.Generic.List[object]
     try {
-        $softwareItems = @(Get-CSAInstalledSoftware)
+        $softwareItems = @(Get-CSAInstalledSoftware -CollectionErrors $softwareErrors)
     } catch {
-        $errors += New-CSACollectionError "General" (Resolve-CSAExceptionStatus $_) "CSA-COLLECT-SOFTWARE" $_.Exception.Message
+        $softwareErrors.Add((New-CSACollectionError "General" (Resolve-CSAExceptionStatus $_) "CSA-COLLECT-SOFTWARE" "The software inventory could not be collected."))
     }
+    $errors += $softwareErrors.ToArray()
 
     try {
         foreach ($service in @(Get-CimInstance Win32_Service -ErrorAction Stop)) {
@@ -485,7 +495,9 @@ function Get-CSAGeneralEvidence {
     }
 
     $status = if (@($errors).Count -gt 0) { "PARTIAL" } else { "SUCCESS" }
-    New-CSAModuleResult -Module "General" -Errors $errors -Warnings $warnings -StartedAt $startedAt -Status $status -SoftwareItems $softwareItems -Services $services -ScheduledTasks $scheduledTasks
+    $result = New-CSAModuleResult -Module "General" -Errors $errors -Warnings $warnings -StartedAt $startedAt -Status $status -SoftwareItems $softwareItems -Services $services -ScheduledTasks $scheduledTasks
+    $result["SoftwareStatus"] = if ($softwareErrors.Count -eq 0) { "SUCCESS" } elseif ($softwareItems.Count -gt 0) { "PARTIAL" } else { "ERROR" }
+    $result
 }
 
 function Invoke-CSANativeTokenSnapshot {

@@ -64,9 +64,9 @@ Describe "CSA Windows Collector source contract" {
 
     It "collects Defender product and engine versions separately" {
         $source = Get-Content -Raw -LiteralPath (Join-Path $moduleRoot "Defender.psm1")
-        $source | Should -Match 'DEFENDER_PRODUCT_VERSION\s*=\s*\[string\]\$status\.AMProductVersion'
-        $source | Should -Match 'DEFENDER_ENGINE_VERSION\s*=\s*\[string\]\$status\.AMEngineVersion'
-        $source | Should -Match 'DEFENDER_SIGNATURE_VERSION\s*=\s*\[string\]\$status\.AntivirusSignatureVersion'
+        $source | Should -Match 'DEFENDER_PRODUCT_VERSION\s*=\s*if\s*\(\$status\.AMProductVersion\)'
+        $source | Should -Match 'DEFENDER_ENGINE_VERSION\s*=\s*if\s*\(\$status\.AMEngineVersion\)'
+        $source | Should -Match 'DEFENDER_SIGNATURE_VERSION\s*=\s*if\s*\(\$status\.AntivirusSignatureVersion\)'
     }
 
     It "does not collect BitLocker secrets" {

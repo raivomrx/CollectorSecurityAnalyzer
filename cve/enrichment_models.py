@@ -175,6 +175,19 @@ class EnrichedCveAssessment:
     provenance: list["ProvenanceRecord"]
     enrichment_complete: bool
 
+    @property
+    def effective_applicability(self) -> ApplicabilityStatus:
+        if self.applicability_resolution == ApplicabilityResolutionStatus.SOURCE_CONFLICT:
+            return ApplicabilityStatus.POSSIBLY_AFFECTED
+        if self.applicability_resolution == ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED:
+            return ApplicabilityStatus.AFFECTED
+        return self.base_assessment.applicability
+
+    @property
+    def reportable_kev(self) -> bool:
+        return self.kev is not None and self.effective_applicability in {
+            ApplicabilityStatus.AFFECTED, ApplicabilityStatus.POSSIBLY_AFFECTED}
+
 
 @dataclass(slots=True)
 class ProviderStatus:
@@ -188,6 +201,13 @@ class ProviderStatus:
     error_message: str | None
     partial: bool = False
     attempts: int = 0
+    checked: int = 0
+    eligible: int = 0
+    missing: int = 0
+    state: str | None = None
+    revision: str | None = None
+    catalog_at: str | None = None
+    retrieved_at: str | None = None
 
 
 @dataclass(slots=True)
@@ -201,6 +221,11 @@ class ProviderExecutionState:
     used_stale_cache: bool = False
     records_loaded: int = 0
     errors: list[str] = field(default_factory=list)
+    checked: int = 0
+    eligible: int = 0
+    missing: int = 0
+    interrupted: str | None = None
+    last_status: ProviderStatus | None = None
 
 
 @dataclass(slots=True)
@@ -223,3 +248,4 @@ class EnrichedCveScanSummary:
     provider_statuses: list[ProviderStatus]
     enrichment_complete: bool
     enrichment_coverage_percent: float
+    interruption: str | None = None

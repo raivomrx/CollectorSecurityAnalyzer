@@ -33,7 +33,7 @@ $CollectionProfilePath = if ([string]::IsNullOrWhiteSpace($CollectionProfilePath
 } else {
     $CollectionProfilePath
 }
-$collectorVersion = "5.7.0.6"
+$collectorVersion = "5.7.1"
 $started = (Get-Date).ToUniversalTime()
 $moduleRoot = Join-Path $PSScriptRoot "modules"
 $manifestPath = Join-Path $PSScriptRoot "evidence-manifest.json"
@@ -282,8 +282,12 @@ if ($PrivacyMode -eq "Strict") {
     $entraDeviceId = Protect-CSAIdentifier $entraDeviceId $PrivacyMode
 }
 $generalResult = @($moduleResults | Where-Object { $_.Module -eq "General" } | Select-Object -First 1)
-$softwareErrors = @($errors | Where-Object { $_.errorCode -eq "CSA-COLLECT-SOFTWARE" })
-$softwareStatus = if ($softwareErrors.Count -gt 0) { "ERROR" } elseif ($generalResult.Count -eq 0) { "NOT_EVALUATED" } else { "SUCCESS" }
+$softwareErrors = if ($generalResult.Count -and $generalResult[0].Contains("SoftwareStatus")) {
+    @($generalResult[0].Errors | Where-Object { $_.errorCode -eq "CSA-COLLECT-SOFTWARE" })
+} elseif ($generalResult.Count) { @($generalResult[0].Errors) } else { @() }
+$softwareStatus = if ($generalResult.Count -and $generalResult[0].Contains("SoftwareStatus")) {
+    [string]$generalResult[0].SoftwareStatus
+} elseif (@($softwareErrors).Count) { "ERROR" } else { "NOT_EVALUATED" }
 $pendingRebootSetting = @($updateSettings | Where-Object { $_.settingId -eq "WINDOWS_UPDATE_PENDING_REBOOT" } | Select-Object -First 1)
 
 $document = [ordered]@{

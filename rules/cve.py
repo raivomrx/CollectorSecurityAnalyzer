@@ -55,18 +55,20 @@ class KnownVulnerabilitiesRule(BaseRule):
             ]
 
         summary = context.cve_summary
-        completion = scan_metadata(summary, getattr(getattr(context, "software_inventory", None), "collection_status", "NOT_EVALUATED"))
         enrichment = getattr(context, "cve_enrichment", None)
+        completion = scan_metadata(summary, getattr(getattr(context, "software_inventory", None), "collection_status", "NOT_EVALUATED"), enrichment)
+        from cve.enrichment_service import resolved_assessments
+        resolved = resolved_assessments(summary, enrichment)
         affected = [
-            item for item in summary.assessments
+            item for item in resolved
             if item.applicability == ApplicabilityStatus.AFFECTED
         ]
         possible = [
-            item for item in summary.assessments
+            item for item in resolved
             if item.applicability == ApplicabilityStatus.POSSIBLY_AFFECTED
         ]
         not_evaluated = [
-            item for item in summary.assessments
+            item for item in resolved
             if item.applicability == ApplicabilityStatus.NOT_EVALUATED
         ]
 
@@ -76,14 +78,14 @@ class KnownVulnerabilitiesRule(BaseRule):
             status = Status.FAIL
             severity = Severity.CRITICAL
             score = 30
-        elif possible_p1:
-            status = Status.WARNING
-            severity = Severity.HIGH
-            score = 15
         elif affected:
             status = Status.FAIL
             severity = _severity_for_affected(affected)
             score = 20
+        elif possible_p1:
+            status = Status.WARNING
+            severity = Severity.HIGH
+            score = 15
         elif possible:
             status = Status.WARNING
             severity = Severity.MEDIUM
@@ -140,7 +142,7 @@ def _affected_kev(enrichment: EnrichedCveScanSummary | None) -> list[EnrichedCve
         return []
     return [
         item for item in enrichment.assessments
-        if item.base_assessment.applicability == ApplicabilityStatus.AFFECTED
+        if item.effective_applicability == ApplicabilityStatus.AFFECTED
         and item.exploitation_status == ExploitationStatus.KNOWN_EXPLOITED
     ]
 
@@ -153,7 +155,7 @@ def _possible_p1(enrichment: EnrichedCveScanSummary | None) -> list[EnrichedCveA
     return [
         item for item in enrichment.assessments
         if item.priority.level == PriorityLevel.P1_IMMEDIATE
-        and item.base_assessment.applicability != ApplicabilityStatus.AFFECTED
+        and item.effective_applicability != ApplicabilityStatus.AFFECTED
     ]
 
 

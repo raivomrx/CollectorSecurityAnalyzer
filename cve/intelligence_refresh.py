@@ -24,7 +24,7 @@ from cve.cache import DEFAULT_CACHE_PATH
 from cve.discovery_advisories import valid_target
 from cve.discovery_snapshot import CVE_ID, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot, utc_date
 from cve.exceptions import CveScanCancelled
-from cve.providers.cisa_kev import DEFAULT_KEV_CACHE_PATH, DEFAULT_KEV_FEED_URL
+from cve.providers.cisa_kev import DEFAULT_KEV_CACHE_PATH, DEFAULT_KEV_FEED_URL, validate_kev_catalog
 from software.lifecycle import VENDOR_SNAPSHOT
 from software.lifecycle_refresh import refresh_lifecycle
 
@@ -32,7 +32,8 @@ from software.lifecycle_refresh import refresh_lifecycle
 LOG = logging.getLogger(__name__)
 LIFECYCLE_FILE = "vendor_lifecycle_snapshot.json"
 KEV_FILE = "cisa-kev.json"
-AUTOMATIC = ("MSRC", "ENISA_EUVD", "OSV", "GITHUB_ADVISORY", "NVIDIA_BULLETINS", "LIFECYCLE", "CISA_KEV")
+AUTOMATIC = ("CISA_KEV", "MSRC", "ENISA_EUVD", "OSV", "GITHUB_ADVISORY", "NVIDIA_BULLETINS", "LIFECYCLE")
+KEV_MAX_AGE = timedelta(hours=6)
 NAMES = {"MSRC": "Microsoft MSRC", "ENISA_EUVD": "ENISA EUVD", "OSV": "OSV", "GITHUB_ADVISORY": "GitHub Advisory Database",
          "NVIDIA_BULLETINS": "NVIDIA PSIRT", "DELL_DSA": "Dell Security Advisories", "CVE_LIST_CNA": "CVE List CNA",
          "NODEJS_VENDOR": "Node.js Security WG", "CVEDETAILS": "CVEDetails", "LIFECYCLE": "Vendor lifecycle",
@@ -62,14 +63,11 @@ def _sync_provider(name, inputs, destination, now):
     if name == "CISA_KEV":
         raw, meta = inputs.get(DEFAULT_KEV_FEED_URL, "cisa-kev", limit=8 * 1024 * 1024)
         catalog = json.loads(raw)
-        rows = catalog.get("vulnerabilities")
-        if (not isinstance(rows, list) or not rows or len(rows) != catalog.get("count")
-                or not all(isinstance(row, dict) and CVE_ID.fullmatch(str(row.get("cveID", ""))) for row in rows)
-                or len({row["cveID"] for row in rows}) != len(rows)
-                or not utc_date(catalog.get("dateReleased")) or utc_date(catalog["dateReleased"]) > now):
+        validate_kev_catalog(catalog)
+        if utc_date(catalog["dateReleased"]) > now:
             raise ValueError("Invalid CISA KEV catalog")
         _atomic(destination / KEV_FILE, _json_bytes(dict(cached_at=now.isoformat(), data=catalog, sha256=meta["sha256"])))
-        return {"records": len(rows)}
+        return {"records": catalog["count"]}
     options = dict(provider=name, output=destination, months=24)
     if name == "NVIDIA_BULLETINS":
         raw, _ = inputs.get("https://api.github.com/repos/NVIDIA/product-security/commits", "nvidia-revision",
@@ -105,8 +103,10 @@ class IntelligenceRefresh:
         self._lock = Lock()
         self._worker = None
         self._cancel = Event()
+        self._closed = Event()
         self._state = _read_json(self.root / "status.json")
         self._last_attempt = utc_date(self._state.get("lastAttempt"))
+        self._last_kev_attempt = utc_date(self._state.get("lastKevAttempt"))
 
     @property
     def interval_hours(self):
@@ -126,24 +126,48 @@ class IntelligenceRefresh:
 
     def start(self, *, force=False):
         with self._lock:
-            if self._worker and self._worker.is_alive():
+            if self._closed.is_set() or self._worker and self._worker.is_alive():
                 return False
             now = self.now()
-            if not force and self._last_attempt and now - self._last_attempt < timedelta(hours=self.interval_hours):
-                return False
+            full = force or self._last_attempt is None or now - self._last_attempt >= timedelta(hours=self.interval_hours)
+            lane = self.providers
+            if not full:
+                if "CISA_KEV" not in lane or self._last_kev_attempt and now - self._last_kev_attempt < timedelta(minutes=30):
+                    return False
+                stored = _read_json(self.snapshot_directory() / KEV_FILE, 8 * 1024 * 1024)
+                retrieved = utc_date(stored.get("cached_at"))
+                if retrieved and timedelta(0) <= now - retrieved < KEV_MAX_AGE:
+                    return False
+                lane = ("CISA_KEV",)
             self._cancel = Event()
-            self._last_attempt = now
-            self._worker = Thread(target=self._refresh, name="csa-intelligence-refresh", daemon=True)
+            if full:
+                self._last_attempt = now
+            if "CISA_KEV" in lane:
+                self._last_kev_attempt = now
+            self._worker = Thread(target=self._refresh, args=(lane, now), name="csa-intelligence-refresh", daemon=True)
             self._worker.start()
             return True
 
     def stop(self):
         self._cancel.set()
 
-    def _refresh(self):
+    def run_while_open(self):
+        """Check configured schedules while the Lab application is open."""
+        self.start()
+
+        def check_schedule():
+            while not self._closed.wait(60):
+                self.start()
+
+        Thread(target=check_schedule, name="csa-intelligence-schedule", daemon=True).start()
+
+    def close(self):
+        self._closed.set()
+        self.stop()
+
+    def _refresh(self, providers, now):
         self.root.mkdir(parents=True, exist_ok=True)
         outcomes = {}
-        now = self.now()
         try:
             with TemporaryDirectory(prefix="refresh-", dir=self.root) as working:
                 staged = Path(working) / "validated"
@@ -157,7 +181,7 @@ class IntelligenceRefresh:
                         shutil.copyfile(source, staged / file)
                 inputs = PublicInputs(self.root / "public-inputs", False, cancel=self._cancel,
                                       deadline=time.monotonic() + 240, request_limit=150)
-                for name in self.providers:
+                for name in providers:
                     inputs.check()
                     output = Path(working) / name
                     output.mkdir()
@@ -190,12 +214,14 @@ class IntelligenceRefresh:
                     staged.replace(self.root / revision)
                     _atomic(self.root / "active.json", _json_bytes({"revision": revision}))
         except CveScanCancelled:
-            outcomes = dict.fromkeys(self.providers, "CANCELLED")
+            outcomes = dict.fromkeys(providers, "CANCELLED")
         except (OSError, ValueError):
-            outcomes = dict.fromkeys(self.providers, "FAILED")
+            outcomes = dict.fromkeys(providers, "FAILED")
             LOG.warning("Public intelligence refresh could not publish a revision")
         finally:
-            state = {"lastAttempt": now.isoformat(), "outcomes": outcomes}
+            state = {"lastAttempt": self._last_attempt.isoformat() if self._last_attempt else None,
+                     "lastKevAttempt": self._last_kev_attempt.isoformat() if self._last_kev_attempt else None,
+                     "outcomes": {**self._state.get("outcomes", {}), **outcomes}}
             with self._lock:
                 self._state = state
                 try:

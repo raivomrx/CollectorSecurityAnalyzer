@@ -230,6 +230,13 @@ def _evaluate_match(
         version_source = evidence.source
 
     exact = parsed.version
+    if scheme == "java8-update" and (parsed.vendor, parsed.product) == ("oracle", "jre") and parsed.version == "1.8.0":
+        update = re.fullmatch(r"update_([1-9][0-9]{0,4})", parsed.update)
+        if update:
+            exact = f"8u{update[1]}"
+            parsed = replace(parsed, update="*")
+        elif parsed.update == "*" and any(key in match for key in (*START, *END)):
+            exact = "*"
     if parsed.part == "o" and not vulnerable and exact == "-" and not any(key in match for key in (*START, *END)):
         # This platform prerequisite names an OS family without a version axis.
         exact = "*"

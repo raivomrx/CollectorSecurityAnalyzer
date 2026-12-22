@@ -29,15 +29,14 @@ from cve.cache import NvdCache
 from cve.client import NvdClient
 from cve.exceptions import CveScanCancelled
 from cve.cpe_resolver import CpeResolver
-from cve.enrichment_service import VulnerabilityEnrichmentService
+from cve.enrichment_service import VulnerabilityEnrichmentService, kev_check, resolved_assessments
 from cve.discovery_metrics import discovery_metrics
 from cve.discovery_snapshot import safe_https
 from cve.providers.cisa_kev import (
     CisaKevProvider,
-    DEFAULT_KEV_CACHE_PATH,
     DEFAULT_KEV_FEED_URL,
 )
-from cve.providers.cve_program import CveProgramCache, CveProgramProvider, DEFAULT_CVE_PROGRAM_CACHE_PATH
+from cve.providers.cve_program import CveProgramProvider
 from cve.rate_limiter import SlidingWindowRateLimiter
 from cve.service import CveService, empty_summary
 from logger import setup_logging
@@ -162,7 +161,7 @@ def analyze_file(
     try:
         _run_cve_enrichment(
             context=context,
-            skip_enrichment=skip_enrichment or partial_cancel,
+            skip_enrichment=skip_enrichment,
             skip_kev=skip_kev,
             skip_cve_program=skip_cve_program,
             refresh_enrichment_cache=refresh_enrichment_cache,
@@ -174,8 +173,8 @@ def analyze_file(
     except CveScanCancelled:
         if context.cve_summary is None:raise
         context.cve_summary.telemetry['cancelled']=True;partial_cancel=True
-    if cve_cancel_event is not None and cve_cancel_event.is_set() and not partial_cancel:
-        raise CveScanCancelled("CVE scan cancelled")
+    if cve_cancel_event is not None and cve_cancel_event.is_set() and context.cve_summary is not None:
+        context.cve_summary.telemetry["cancelled"] = True
     _emit_cve_progress(
         cve_progress_callback,
         phase="FINALIZING",
@@ -343,7 +342,8 @@ def _cve_analysis_metadata(
             ),
         }
 
-    assessments = summary.assessments
+    enrichment = context.cve_enrichment
+    assessments = resolved_assessments(summary, enrichment)
     confirmed = [
         item
         for item in assessments
@@ -368,7 +368,6 @@ def _cve_analysis_metadata(
         for item in relevant
         if item.cve.severity.upper() == "HIGH"
     }
-    enrichment = context.cve_enrichment
     source_resolutions = _source_resolution_map(enrichment)
     succeeded = any(
         row.provider_query_status == "SUCCESS"
@@ -403,7 +402,7 @@ def _cve_analysis_metadata(
                 {
                     "provider": item.provider,
                     "role": "CVE_ID_ENRICHMENT",
-                    "status": (
+                    "status": item.state or (
                         "SUCCESS"
                         if item.succeeded and not item.partial
                         else "PARTIAL"
@@ -412,6 +411,12 @@ def _cve_analysis_metadata(
                     ),
                     "recordsLoaded": item.records_loaded,
                     "usedStaleCache": item.used_stale_cache,
+                    "checkedIds": item.checked,
+                    "eligibleIds": item.eligible,
+                    "missingIds": item.missing,
+                    "revision": item.revision,
+                    "catalogAt": item.catalog_at,
+                    "retrievedAt": item.retrieved_at,
                 }
                 for item in enrichment.provider_statuses
                 if item.enabled
@@ -421,16 +426,12 @@ def _cve_analysis_metadata(
         {
             item.base_assessment.cve.cve_id
             for item in enrichment.assessments
-            if item.kev is not None
-            and item.base_assessment.applicability.value
-            in {"AFFECTED", "POSSIBLY_AFFECTED"}
+            if item.reportable_kev
         }
         if enrichment is not None
         else set()
     )
-    completion = scan_metadata(summary, context.software_inventory.collection_status)
-    if summary.telemetry.get('enrichmentIncomplete') and completion['status']=='COMPLETE':
-        completion.update(status='PARTIAL',assessmentReasonCode='ENRICHMENT_INTERRUPTED')
+    completion = scan_metadata(summary, context.software_inventory.collection_status, enrichment)
     if summary.telemetry.get("cancelled"):
         completion.update(status="CANCELLED",scanComplete=False,coverageComplete=False)
     status = completion["status"]
@@ -470,12 +471,9 @@ def _cve_analysis_metadata(
         "criticalCveIds": sorted(critical_ids),
         "highUniqueCves": len(high_ids),
         "highCveIds": sorted(high_ids),
-        "cisaKevUniqueCves": (
-            enrichment.unique_known_exploited_cves
-            if enrichment is not None
-            else 0
-        ),
+        "cisaKevUniqueCves": len(kev_ids),
         "cisaKevCveIds": sorted(kev_ids),
+        "kevCheck": kev_check(enrichment, completion["coverageComplete"]),
         "coveragePercent": completion["coveragePercent"],
         "sourceConflictCount": max(enrichment.conflict_count if enrichment is not None else 0,
                                    sum(item.reason_code == "SOURCE_CONFLICT" for item in assessments)),
@@ -705,6 +703,12 @@ def _source_resolution_map(
             "authoritativeSources": list(item.authoritative_sources),
             "cnaApplicability": item.cna_applicability.value,
             "cnaRationale": item.cna_applicability_reason,
+            "baseApplicability": item.base_assessment.applicability.value,
+            "sourceEvidence": [
+                {"provider": source.source.value, "version": source.record_version,
+                 "recordUpdatedAt": source.date_updated.isoformat() if source.date_updated else None}
+                for source in item.source_enrichments if source.affected
+            ],
             "conflicts": [
                 {
                     "type": conflict.conflict_type.value,
@@ -735,6 +739,8 @@ def _default_source_resolution(assessment: Any) -> dict[str, Any]:
     """Describe NVD-only trust when optional enrichment was not run."""
 
     applicability = assessment.applicability.value
+    if assessment.reason_code == "CHROME_SOURCE_SCOPE_CONFLICT":
+        return {"status": "SOURCE_CONFLICT", "rationale": assessment.reason, "authoritativeSources": ["NVD", "CNA"]}
     if assessment.discovery_evidence:
         sources = sorted({row["provider"] for row in assessment.discovery_evidence})
         return {
@@ -1093,11 +1099,6 @@ def _run_cve_enrichment(
         context.cve_enrichment = None
         return
 
-    if refresh_enrichment_cache and DEFAULT_KEV_CACHE_PATH.exists():
-        DEFAULT_KEV_CACHE_PATH.unlink()
-    if refresh_enrichment_cache and DEFAULT_CVE_PROGRAM_CACHE_PATH.exists():
-        CveProgramCache().clear_all()
-
     providers = []
     kev_config = enrichment_config.get("CisaKev", {})
     if not isinstance(kev_config, dict):
@@ -1109,6 +1110,7 @@ def _run_cve_enrichment(
                 feed_url=str(kev_config.get("FeedUrl", DEFAULT_KEV_FEED_URL)),
                 cache_ttl_hours=int(kev_config.get("CacheTtlHours", 6)),
                 allow_stale_cache=bool(kev_config.get("AllowStaleCache", True)),
+                refresh=refresh_enrichment_cache,
                 **({"cache_path": cve_session.kev_snapshot, "offline_only": True}
                    if cve_session is not None and cve_session.kev_snapshot is not None else {}),
             )
@@ -1127,6 +1129,7 @@ def _run_cve_enrichment(
                 raw_base_url=str(cve_program_config.get("RawBaseUrl", "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves")),
                 cache_ttl_hours=int(cve_program_config.get("CacheTtlHours", 24)),
                 allow_stale_cache=bool(cve_program_config.get("AllowStaleCache", True)),
+                refresh=refresh_enrichment_cache,
             )
         )
 
@@ -1139,8 +1142,7 @@ def _run_cve_enrichment(
             prioritization_weights=priority_config,
             enrich_not_affected=bool(enrichment_config.get("EnrichNotAffected", False)),
         )
-        from cve.control import interruptible_call
-        context.cve_enrichment = interruptible_call(lambda combined:service.enrich_summary(
+        context.cve_enrichment = service.enrich_summary(
             context.cve_summary,
             progress_callback=lambda details: _emit_cve_progress(
                 progress_callback,
@@ -1149,8 +1151,14 @@ def _run_cve_enrichment(
                 products_total=context.cve_summary.eligible_products,
                 **details,
             ),
-            cancel_event=combined,
-        ),cancel_event,timeout=60)
+            cancel_event=cancel_event,
+            timeout=60,
+        )
+        if context.cve_enrichment.interruption == "CANCELLED":
+            context.cve_summary.telemetry["cancelled"] = True
+        if any(item.state in {"PARTIAL", "STALE", "FAILED", "DEADLINE_EXCEEDED", "PROVIDER_BUSY", "CANCELLED"}
+               for item in context.cve_enrichment.provider_statuses):
+            context.cve_summary.telemetry["enrichmentIncomplete"] = True
         context.cve_summary.telemetry.update({
             "cveProgramSeconds": service.provider_seconds.get("CVE Program", 0.0),
             "cisaKevSeconds": service.provider_seconds.get("CISA KEV", 0.0),

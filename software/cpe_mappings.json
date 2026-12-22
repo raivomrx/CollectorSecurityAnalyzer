@@ -82,6 +82,15 @@
     "validated_at": "2026-07-13",
     "validation_source": "NVD_CPE_API"
   },
+  "mozilla|mozilla firefox esr": {
+    "part": "a",
+    "vendor": "mozilla",
+    "product": "firefox_esr",
+    "confidence": 95,
+    "validated": true,
+    "validated_at": "2026-12-22",
+    "validation_source": "NVD_CPE_DICTIONARY"
+  },
   "7-zip|7-zip": {
     "part": "a",
     "vendor": "7-zip",

@@ -14,6 +14,24 @@
 
 Describe "CSA Windows Collector runtime evidence contracts" {
     Context "Defender" {
+        It "preserves missing properties and explicit false separately" {
+            Import-Module (Join-Path $moduleRoot "Defender.psm1") -Force
+            Mock Get-CSARegisteredAntivirusProducts { @() } -ModuleName Defender
+            Mock Get-MpComputerStatus { [pscustomobject]@{
+                AMServiceEnabled = $true; AntivirusEnabled = $true; RealTimeProtectionEnabled = $true
+                IoavProtectionEnabled = $false
+            } } -ModuleName Defender
+            Mock Get-MpPreference { [pscustomobject]@{ EnableNetworkProtection = 2 } } -ModuleName Defender
+            $settings = (Get-CSADefenderEvidence).Settings
+            $behavior = $settings | Where-Object settingId -eq "DEFENDER_BEHAVIOR_MONITORING_ENABLED"
+            $ioav = $settings | Where-Object settingId -eq "DEFENDER_IOAV_PROTECTION_ENABLED"
+            $network = $settings | Where-Object settingId -eq "DEFENDER_NETWORK_PROTECTION_ENABLED"
+            $behavior.effectiveValue | Should -BeNullOrEmpty
+            $behavior.collectionStatus | Should -Be "PARTIAL"
+            $ioav.effectiveValue | Should -BeFalse
+            $ioav.collectionStatus | Should -Be "SUCCESS"
+            $network.effectiveValue | Should -BeNullOrEmpty
+        }
         It "collects all canonical settings and suppresses exclusion details" {
             Import-Module (Join-Path $moduleRoot "Defender.psm1") -Force
             Mock Get-CSARegisteredAntivirusProducts {
@@ -69,6 +87,19 @@ Describe "CSA Windows Collector runtime evidence contracts" {
             @($result.Settings | Where-Object { $_.settingId -eq "ANTIVIRUS_REGISTERED_PRODUCTS" -and $_.collectionStatus -eq "SUCCESS" }).Count | Should -Be 1
             @($result.Settings | Where-Object { $_.settingId -eq "DEFENDER_ENABLED" }).Count | Should -Be 0
         }
+    }
+
+    It "retains successful uninstall scopes following a registry error" {
+        $inventoryErrors = New-Object System.Collections.Generic.List[object]
+        $items = @(Get-CSAInstalledSoftware -CollectionErrors $inventoryErrors -RegistryReader {
+            param($path)
+            if ($path -like "*WOW6432Node*") { throw [System.UnauthorizedAccessException]::new("Synthetic denied scope") }
+            [pscustomobject]@{ DisplayName = "Synthetic software"; DisplayVersion = "1.2.3" }
+        })
+        $items.Count | Should -Be 2
+        $inventoryErrors.Count | Should -Be 1
+        $inventoryErrors[0].errorCode | Should -Be "CSA-COLLECT-SOFTWARE"
+        $inventoryErrors[0].status | Should -Be "ACCESS_DENIED"
     }
 
     Context "Firewall" {

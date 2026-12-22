@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from threading import Event
 from collections.abc import Callable
 from typing import Any
 
 from cve.cna_applicability import evaluate_cna_applicability
+from cve.control import AnalysisControl, interruptible_call
 from cve.discovery_snapshot import utc_date
-from cve.exceptions import CveScanCancelled
+from cve.exceptions import CveProductDeadline, CveScanCancelled, NvdRequestError
 from cve.enrichment_models import (
     ApplicabilityResolutionStatus,
     EnrichedCveAssessment,
@@ -29,14 +31,10 @@ from cve.enrichment_models import (
 from cve.models import ApplicabilityStatus, CveAssessment, CveScanSummary
 from cve.prioritization import PriorityLevel, calculate_priority
 from cve.providers.base import VulnerabilityDataProvider
+from cve.providers.cisa_kev import CisaKevProvider
 from cve.provenance import ConflictType, DataConflict, ProvenanceRecord, retrieved_now
 
 LOGGER = logging.getLogger(__name__)
-ENRICHED_STATUSES = {
-    ApplicabilityStatus.AFFECTED,
-    ApplicabilityStatus.POSSIBLY_AFFECTED,
-    ApplicabilityStatus.NOT_EVALUATED,
-}
 EnrichmentProgressCallback = Callable[[dict[str, Any]], None]
 
 
@@ -61,59 +59,81 @@ class VulnerabilityEnrichmentService:
         summary: CveScanSummary,
         progress_callback: EnrichmentProgressCallback | None = None,
         cancel_event: Event | None = None,
+        *,
+        timeout: float = 60,
     ) -> EnrichedCveScanSummary:
         """Enrich a CVE scan summary."""
 
+        self.provider_seconds.clear()
         cache: dict[str, list[SourceEnrichment]] = {}
         execution_states = {
             provider.name: ProviderExecutionState(provider=provider.name)
             for provider in self.providers
         }
         enriched: list[EnrichedCveAssessment] = []
-        eligible_ids: set[str] = set()
-        enriched_ids: set[str] = set()
-        ordered_eligible_ids = list(
-            dict.fromkeys(
-                assessment.cve.cve_id
-                for assessment in summary.assessments
-                if self._should_enrich(assessment)
-            )
-        )
+        candidates = sorted((row for row in summary.assessments if self._should_enrich(row)),
+                            key=lambda row: row.applicability == ApplicabilityStatus.NOT_AFFECTED)
+        ordered_eligible_ids = list(dict.fromkeys(row.cve.cve_id for row in candidates))
+        eligible_ids = set(ordered_eligible_ids)
         cves_total = len(ordered_eligible_ids)
-        cves_processed = 0
         _notify_progress(
             progress_callback,
             cves_processed=0,
             cves_total=cves_total,
             current_cve="",
         )
-        for assessment in summary.assessments:
-            if cancel_event is not None and cancel_event.is_set():
-                raise CveScanCancelled("CVE scan cancelled")
-            if not self._should_enrich(assessment):
+        interruption = None
+        processed = set()
+        deadline = None
+        for provider in sorted(self.providers, key=lambda source: not isinstance(source, CisaKevProvider)):
+            state = execution_states[provider.name]
+            state.eligible = cves_total
+            if not eligible_ids:
                 continue
-            cve_id = assessment.cve.cve_id
-            eligible_ids.add(cve_id)
-            if cve_id not in cache:
-                _notify_progress(
-                    progress_callback,
-                    cves_processed=cves_processed,
-                    cves_total=cves_total,
-                    current_cve=cve_id,
-                )
-                cache[cve_id] = self._load_enrichments(cve_id, execution_states)
-                if cancel_event is not None and cancel_event.is_set():
-                    raise CveScanCancelled("CVE scan cancelled")
-                cves_processed += 1
-                _notify_progress(
-                    progress_callback,
-                    cves_processed=cves_processed,
-                    cves_total=cves_total,
-                    current_cve=cve_id,
-                )
-            if cache[cve_id]:
-                enriched_ids.add(cve_id)
-            enriched.append(self._enrich_assessment(assessment, cache[cve_id]))
+            started = time.monotonic()
+            local_kev = isinstance(provider, CisaKevProvider)
+            if local_kev:
+                try:
+                    interruptible_call(lambda signal: provider.prepare(signal), cancel_event, timeout=min(timeout, 35))
+                except (CveProductDeadline, CveScanCancelled, NvdRequestError) as error:
+                    state.interrupted = _interruption_code(error)
+                    provider.prepare(cached_only=True)
+            elif deadline is None:
+                # The fixed catalog is independent of the slower CVE record budget.
+                deadline = time.monotonic() + timeout
+            control = AnalysisControl(cancel_event, deadline)
+            for cve_id in ordered_eligible_ids:
+                try:
+                    if local_kev:
+                        evidence, status = provider.enrich(cve_id), provider.status()
+                    else:
+                        control.check()
+                        evidence, status = interruptible_call(
+                            lambda signal: _provider_result(provider, cve_id, signal), cancel_event,
+                            timeout=max(0, deadline - time.monotonic()),
+                        )
+                    state.attempts += 1
+                    _merge_provider_status(state, status, evidence)
+                    if evidence and evidence.cve_id == cve_id:
+                        cache.setdefault(cve_id, []).append(evidence)
+                except (CveProductDeadline, CveScanCancelled, NvdRequestError) as error:
+                    state.interrupted = _interruption_code(error)
+                    break
+                except Exception:
+                    LOGGER.exception("CVE enrichment provider failed")
+                    state.attempts += 1
+                    state.succeeded = False
+                    state.errors.append("Provider exception")
+                if cve_id not in processed:
+                    processed.add(cve_id)
+                    _notify_progress(progress_callback, cves_processed=len(processed), cves_total=cves_total, current_cve=cve_id)
+            self.provider_seconds[provider.name] = time.monotonic() - started
+            if state.interrupted and (interruption is None or state.interrupted == "CANCELLED"):
+                interruption = state.interrupted
+        if cancel_event is not None and cancel_event.is_set():
+            interruption = "CANCELLED"
+        for assessment in candidates:
+            enriched.append(self._enrich_assessment(assessment, cache.get(assessment.cve.cve_id, [])))
 
         provider_statuses = [_provider_status(state) for state in execution_states.values()]
         unique_enriched_cves = len({item.base_assessment.cve.cve_id for item in enriched})
@@ -122,11 +142,11 @@ class VulnerabilityEnrichmentService:
             {
                 item.base_assessment.cve.cve_id
                 for item in enriched
-                if item.exploitation_status == ExploitationStatus.KNOWN_EXPLOITED
+                if item.reportable_kev
             }
         )
         known_exploited_count = sum(
-            1 for item in enriched if item.exploitation_status == ExploitationStatus.KNOWN_EXPLOITED
+            1 for item in enriched if item.reportable_kev
         )
         unique_ransomware_cves = len(
             {
@@ -151,7 +171,10 @@ class VulnerabilityEnrichmentService:
         )
         enrichment_coverage_percent = 100.0
         if eligible_ids:
-            enrichment_coverage_percent = round((len(enriched_ids) / len(eligible_ids)) * 100, 1)
+            # A successful membership lookup cannot cover a missing CNA record.
+            enrichment_coverage_percent = min(
+                (round(100 * (state.checked - state.missing) / len(eligible_ids), 1)
+                 for state in execution_states.values()), default=0.0)
         enrichment_complete = (
             enrichment_coverage_percent == 100.0
             and all(status.succeeded and not status.partial and not status.error_message for status in provider_statuses if status.enabled)
@@ -178,38 +201,13 @@ class VulnerabilityEnrichmentService:
             provider_statuses=provider_statuses,
             enrichment_complete=enrichment_complete,
             enrichment_coverage_percent=enrichment_coverage_percent,
+            interruption=interruption,
         )
 
     def _should_enrich(self, assessment):
-        return (assessment.reason_code != "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
-                and (self.enrich_not_affected or assessment.applicability in ENRICHED_STATUSES))
-
-    def _load_enrichments(
-        self,
-        cve_id: str,
-        execution_states: dict[str, ProviderExecutionState],
-    ) -> list[SourceEnrichment]:
-        """Load all provider enrichments for one CVE ID."""
-
-        enrichments: list[SourceEnrichment] = []
-        for provider in self.providers:
-            state = execution_states[provider.name]
-            state.attempts += 1
-            started = time.perf_counter()
-            try:
-                enrichment = provider.enrich(cve_id)
-                if enrichment is not None:
-                    enrichments.append(enrichment)
-                    if enrichment.warnings:
-                        state.partial = True
-                _merge_provider_status(state, provider)
-            except Exception:
-                LOGGER.exception("Provider failed for CVE ID")
-                state.succeeded = False
-                state.errors.append(f"{cve_id}: provider exception")
-            finally:
-                self.provider_seconds[provider.name] = self.provider_seconds.get(provider.name, 0.0) + time.perf_counter() - started
-        return enrichments
+        if assessment.reason_code == "ADVISORY_VERSION_SCOPE_UNAVAILABLE":
+            return False
+        return self.enrich_not_affected or assessment.reason_code != "PRODUCT_MISMATCH_CONFIRMED"
 
     def _enrich_assessment(
         self,
@@ -222,7 +220,7 @@ class VulnerabilityEnrichmentService:
         ssvc = _first_ssvc(source_enrichments)
         cna_affected = [
             affected
-            for enrichment in source_enrichments
+            for enrichment in source_enrichments if not enrichment.warnings
             for affected in enrichment.affected
             if affected.source == SourceType.CNA
         ]
@@ -248,6 +246,7 @@ class VulnerabilityEnrichmentService:
             conflicts=conflicts,
             adp_exploitation_status=ssvc.exploitation if ssvc else SsvcExploitation.UNKNOWN,
             weights=self.prioritization_weights,
+            resolution=resolution,
         )
         LOGGER.info("Vulnerability priority calculated: %s", priority.level.value)
 
@@ -295,18 +294,31 @@ def _first_kev(enrichments: list[SourceEnrichment]) -> KevRecord | None:
     return None
 
 
+def _interruption_code(error):
+    if isinstance(error, CveScanCancelled):
+        return "CANCELLED"
+    return "DEADLINE_EXCEEDED" if isinstance(error, CveProductDeadline) else "PROVIDER_BUSY"
+
+
+def _provider_result(provider, cve_id, signal):
+    from cve.providers.cve_program import CveProgramProvider
+    result = provider.enrich(cve_id, cancel_event=signal) if isinstance(provider, CveProgramProvider) else provider.enrich(cve_id)
+    if result is not None and result.cve_id != cve_id:
+        raise ValueError("Enrichment record ID mismatch")
+    return result, provider.status()
+
+
 def _merge_provider_status(
     state: ProviderExecutionState,
-    provider: VulnerabilityDataProvider,
+    status: ProviderStatus,
+    evidence: SourceEnrichment | None,
 ) -> None:
     """Merge provider-reported status into orchestrator state when available."""
 
-    try:
-        status = provider.status()
-    except Exception as error:
-        state.succeeded = False
-        state.errors.append(str(error))
-        return
+    state.last_status = status
+    if evidence is not None or status.state == "NOT_FOUND":
+        state.checked += 1
+        state.missing += evidence is None
     state.used_stale_cache = state.used_stale_cache or status.used_stale_cache
     state.records_loaded = max(state.records_loaded, status.records_loaded)
     state.partial = state.partial or getattr(status, "partial", False)
@@ -320,6 +332,17 @@ def _merge_provider_status(
 def _provider_status(state: ProviderExecutionState) -> ProviderStatus:
     """Convert execution state to public provider status."""
 
+    source = state.last_status
+    status = "NOT_EVALUATED"
+    if state.attempts or state.interrupted:
+        if state.used_stale_cache:
+            status = "STALE"
+        elif state.missing and state.missing == state.eligible:
+            status = "NOT_FOUND"
+        elif state.checked != state.eligible or state.missing or state.errors or state.interrupted:
+            status = "PARTIAL" if state.checked else (state.interrupted or "FAILED")
+        else:
+            status = "COMPLETE"
     return ProviderStatus(
         provider=state.provider,
         enabled=True,
@@ -327,8 +350,15 @@ def _provider_status(state: ProviderExecutionState) -> ProviderStatus:
         used_stale_cache=state.used_stale_cache,
         records_loaded=state.records_loaded,
         error_message="; ".join(state.errors) if state.errors else None,
-        partial=state.partial,
+        partial=state.partial or bool(state.interrupted) or bool(state.missing) or state.checked != state.eligible,
         attempts=state.attempts,
+        checked=state.checked,
+        eligible=state.eligible,
+        missing=state.missing,
+        state=status,
+        revision=source.revision if source else None,
+        catalog_at=source.catalog_at if source else None,
+        retrieved_at=source.retrieved_at if source else None,
     )
 
 
@@ -349,7 +379,7 @@ def _exploitation_status(enrichments: list[SourceEnrichment]) -> ExploitationSta
         return ExploitationStatus.UNKNOWN
     if any(enrichment.kev is not None for enrichment in cisa):
         return ExploitationStatus.KNOWN_EXPLOITED
-    return ExploitationStatus.NO_KEV_EVIDENCE
+    return ExploitationStatus.UNKNOWN if all(item.warnings for item in cisa) else ExploitationStatus.NO_KEV_EVIDENCE
 
 
 def _detect_conflicts(
@@ -422,10 +452,25 @@ def _resolve_applicability_trust(
 ) -> tuple[ApplicabilityResolutionStatus, str, list[str]]:
     """Resolve source trust without treating missing data as disagreement."""
 
+    has_applicability_conflict = any(
+        item.conflict_type == ConflictType.AFFECTED_VERSION_DISAGREEMENT for item in conflicts)
+    if has_applicability_conflict or assessment.reason_code in {"SOURCE_CONFLICT", "CHROME_SOURCE_SCOPE_CONFLICT"}:
+        sources = {item["provider"] for item in assessment.discovery_evidence}
+        if has_applicability_conflict:
+            sources.update({SourceType.CNA.value, _discovery_source(assessment.cve.source_identifier).value})
+        elif not sources:
+            sources.update({SourceType.NVD.value, SourceType.CNA.value})
+        return (ApplicabilityResolutionStatus.SOURCE_CONFLICT,
+                "Authoritative sources provide contradictory installed-version applicability evidence",
+                sorted(sources))
+    if cna_status == ApplicabilityStatus.AFFECTED and assessment.applicability in {
+        ApplicabilityStatus.POSSIBLY_AFFECTED, ApplicabilityStatus.NOT_EVALUATED
+    }:
+        return (ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED,
+                "The assigning CNA explicitly includes the installed version and observed scope",
+                [SourceType.CNA.value])
     if assessment.discovery_evidence:
         sources = sorted({item["provider"] for item in assessment.discovery_evidence})
-        if assessment.reason_code == "SOURCE_CONFLICT":
-            return ApplicabilityResolutionStatus.SOURCE_CONFLICT, assessment.reason, sources
         if assessment.applicability == ApplicabilityStatus.AFFECTED:
             authoritative = any(item["provider"] != "NVD" and item["state"] == "AFFECTED" and not item.get("stale")
                                 for item in assessment.discovery_evidence)
@@ -437,17 +482,6 @@ def _resolve_applicability_trust(
         if assessment.applicability == ApplicabilityStatus.NOT_AFFECTED:
             return ApplicabilityResolutionStatus.NOT_AFFECTED, assessment.reason, sources
 
-    has_applicability_conflict = any(
-        item.conflict_type == ConflictType.AFFECTED_VERSION_DISAGREEMENT
-        for item in conflicts
-    )
-    if has_applicability_conflict:
-        return (
-            ApplicabilityResolutionStatus.SOURCE_CONFLICT,
-            "Authoritative sources provide contradictory installed-version "
-            "applicability evidence",
-            [SourceType.NVD.value, SourceType.CNA.value],
-        )
     if assessment.reason_code == "CNA_STRUCTURED_VERSION":
         return (
             ApplicabilityResolutionStatus.AUTHORITATIVE_CONFIRMED
@@ -514,6 +548,34 @@ def _has_adp_kev_evidence(enrichments: list[SourceEnrichment]) -> bool:
         for metric in enrichment.metrics
         if isinstance(metric, dict)
     )
+
+
+def resolved_assessments(summary, enrichment):
+    """Use one endpoint's source resolution without mutating its base evidence."""
+    if enrichment is None:
+        return summary.assessments
+    resolved = {id(item.base_assessment): item for item in enrichment.assessments}
+    rows = []
+    for row in summary.assessments:
+        result = resolved.get(id(row))
+        if result is None or result.effective_applicability == row.applicability and result.applicability_resolution != ApplicabilityResolutionStatus.SOURCE_CONFLICT:
+            rows.append(row)
+        else:
+            rows.append(replace(row, applicability=result.effective_applicability,
+                                reason=result.applicability_resolution_reason,
+                                reason_code=result.applicability_resolution.value))
+    return rows
+
+
+def kev_check(enrichment, assessment_complete):
+    """Scope and freshness for the report's verified membership count."""
+    source = next((item for item in enrichment.provider_statuses if item.provider == CisaKevProvider.name), None) if enrichment else None
+    state = source.state if source and source.state else "NOT_EVALUATED"
+    if state == "COMPLETE" and not assessment_complete:
+        state = "PARTIAL"
+    return {"state": state, "checked": source.checked if source else 0, "eligible": source.eligible if source else 0,
+            "retrievedAt": source.retrieved_at if source else None, "catalogAt": source.catalog_at if source else None,
+            "revision": source.revision if source else None}
 
 
 def _build_provenance(

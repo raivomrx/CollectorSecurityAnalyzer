@@ -12,7 +12,8 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from cve.status import normalize_metadata, aggregate_statuses
+from cve.status import normalize_metadata, aggregate_statuses, kev_display
+from cve.prioritization import kev_priority_basis
 from csa_console.integrity import verify_recorded_evidence
 from csa_console.audit import ConsoleAuditLog
 from csa_console.canonical import sha256_bytes, sha256_value
@@ -325,7 +326,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.0.6",
+            "reportVersion": "CSA-5.7.1",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -919,6 +920,18 @@ def _aggregate_cve(
             }
         )
 
+    checks = [endpoint.get("cveSummary", {}).get("kevCheck", {}) for endpoint in endpoints]
+    kev_states = {check.get("state", "NOT_EVALUATED") for check in checks}
+    if kev_states == {"COMPLETE"} and status == "COMPLETE":
+        kev_state = "COMPLETE"
+    elif len(kev_states) == 1 and kev_states <= {"STALE", "FAILED", "NOT_EVALUATED"}:
+        kev_state = next(iter(kev_states))
+    else:
+        kev_state = "PARTIAL" if checks else "NOT_EVALUATED"
+    if kev_ids and kev_state == "NOT_EVALUATED":
+        kev_state = "PARTIAL"
+    kev_scope = {"state": kev_state, "checked": sum(check.get("checked", 0) for check in checks),
+                 "eligible": sum(check.get("eligible", 0) for check in checks)}
     possible_ids -= confirmed_ids
     possible_critical_ids -= confirmed_ids
     summary_only_possible_ids -= confirmed_ids
@@ -964,6 +977,9 @@ def _aggregate_cve(
         "possibleCriticalCves": len(possible_critical_ids),
         "highUniqueCves": len(high_ids),
         "cisaKevUniqueCves": len(kev_ids),
+        "cisaKevCveIds": sorted(kev_ids),
+        "kevCheck": kev_scope,
+        "kevDisplay": kev_display(len(kev_ids), kev_state),
         "knownExploitedVulnerabilities": len(kev_ids),
         "softwareCveMatches": total("confirmedProductCveRelationships")
         + total("possibleProductCveRelationships"),
@@ -1016,6 +1032,8 @@ def _cve_relationships(
             software["anchorId"] = software_anchor
             for cve in software.get("cveDetails", []):
                 match = str(cve.get("matchStatus", "NOT_EVALUATED"))
+                if cve.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT":
+                    match = "REVIEW_REQUIRED"
                 applicability = (
                     "CONFIRMED" if match in {"AFFECTED", "CONFIRMED"}
                     else "POSSIBLE" if match in {"POSSIBLY_AFFECTED", "POSSIBLE", "REVIEW_REQUIRED"}
@@ -1262,6 +1280,10 @@ def _endpoint_cve_summary(endpoint: dict[str, Any]) -> dict[str, Any]:
     reconciled = _reconciled_endpoint_cve_evidence(endpoint)
     confirmed = reconciled["confirmed"]
     possible = reconciled["possible"]
+    kev_state = summary.get("kevCheck", {}).get("state", "NOT_EVALUATED")
+    if endpoint.get("cveAnalysisStatus", summary.get("status")) != "COMPLETE" and kev_state == "COMPLETE":
+        kev_state = "PARTIAL"
+    summary["kevDisplay"] = kev_display(len(reconciled["knownExploited"]), kev_state)
     if not reconciled["relationships"] and not confirmed and not possible:
         return summary
     summary.update(
@@ -1311,7 +1333,7 @@ def _reconciled_endpoint_cve_evidence(
     } - detailed_confirmed
     summary_confirmed = {
         str(value) for value in summary.get("confirmedCveIds", [])
-    }
+    } - {row["cveId"] for row in relationships if row["sourceResolution"].get("status") == "SOURCE_CONFLICT"}
     summary_possible = {
         str(value) for value in summary.get("possibleCveIds", [])
     } - summary_confirmed
@@ -1351,11 +1373,11 @@ def _reconciled_endpoint_cve_evidence(
     )
     known_exploited = {
         item["cveId"] for item in relationships
-        if item["applicability"] == "CONFIRMED"
+        if item["applicability"] in {"CONFIRMED", "POSSIBLE"}
         and item["knownExploited"]
     } | (
         {str(value) for value in summary.get("cisaKevCveIds", [])}
-        & confirmed
+        & (confirmed | possible)
     )
     if relationships and (summary_only_confirmed or summary_only_possible):
         mode = "DETAILED_AND_SUMMARY_ONLY"
@@ -1497,6 +1519,7 @@ def _assessment_risk(
         "knownExploitedVulnerabilities": int(
             cve.get("knownExploitedVulnerabilities", 0)
         ),
+        "kevDisplay": cve.get("kevDisplay", "Not evaluated"),
         "coverageModifier": (
             "Incomplete coverage reduces certainty; it does not lower or "
             "increase the rating automatically."
@@ -1859,7 +1882,9 @@ def _executive_endpoint_metrics(
             for endpoint in endpoints
         ),
         "bitLockerShellOnEndpoints": sum(endpoint.get("bitLocker", {}).get("shellProtectionIndication") == "ON" for endpoint in endpoints),
-        "bitLockerShellOffEndpoints": sum(endpoint.get("bitLocker", {}).get("shellProtectionIndication") == "OFF" for endpoint in endpoints),
+        "bitLockerShellOffUnverifiedEndpoints": sum(endpoint.get("bitLocker", {}).get("shellProtectionIndication") == "OFF"
+                                                    and endpoint.get("bitLocker", {}).get("authoritativeProtectionStatus") is None
+                                                    for endpoint in endpoints),
         "bitLockerShellHeuristicEndpoints": sum(endpoint.get("bitLocker", {}).get("shellInterpretationMethod") == "FIELD_HEURISTIC" for endpoint in endpoints),
         "bitLockerNotEnabledEndpoints": sum(
             endpoint.get("bitLocker", {}).get("status") == "FAIL" for endpoint in endpoints
@@ -3107,7 +3132,7 @@ def _action_order(row):
 def _set_action_priority(row, severity, *, kev=False, review=False, unsupported=False):
     severity = str(severity).upper()
     if kev:
-        rank, basis = 1, ("Verify applicability of a CISA KEV vulnerability" if review else "Confirmed affected CVE is listed in CISA KEV")
+        rank, basis = 1, kev_priority_basis(review)
     elif severity == "CRITICAL":
         rank, basis = 1, "Potential critical severity" if review else "Critical severity"
     elif severity == "HIGH":
@@ -3240,7 +3265,11 @@ def _software_remediation(endpoints, relationships):
         key = (vendor.casefold(), product.casefold(), architecture, "review" if review else "update", key_path)
         if review:
             action = f"Verify CVE applicability for {name} {version} against the listed vendor conditions."
-            reason = "The installed software requires an applicability review."
+            reason = ("Source conflict: compare the opposing applicability evidence for this installation."
+                      if relation.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT"
+                      else "The installed software requires an applicability review.")
+            if relation.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT":
+                key = (*key, "SOURCE_CONFLICT")
         elif fixes:
             action = f"Remediate {name} using the vendor-listed fixed versions {', '.join(fixes)} or the applicable vendor mitigation."
             reason = "The affected installations share a documented vendor update path."

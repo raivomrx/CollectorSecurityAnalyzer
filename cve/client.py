@@ -14,6 +14,7 @@ from typing import Any
 import requests
 
 from cve.cache import NvdCache
+from cve.discovery_snapshot import CVE_ID
 from cve.exceptions import CveScanCancelled, NvdRequestError
 from cve.rate_limiter import SlidingWindowRateLimiter
 from cve.control import AnalysisControl
@@ -22,7 +23,29 @@ from cve.parser import parse_cve_items
 LOGGER = logging.getLogger(__name__)
 NVD_CVE_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 NVD_CPE_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cpes/2.0"
-USER_AGENT = "CollectorSecurityAnalyzer/0.1"
+USER_AGENT = "CollectorSecurityAnalyzer/5.7.1"
+
+
+def _cacheable_page(endpoint, params, value):
+    """Store complete NVD response pages with distinct, usable record IDs."""
+    if not isinstance(value, dict):
+        return False
+    cve = endpoint == NVD_CVE_ENDPOINT
+    rows = value.get("vulnerabilities" if cve else "products")
+    total = value.get("totalResults")
+    start = params.get("startIndex", 0)
+    if (type(total) is not int or total < 0 or value.get("startIndex", start) != start
+            or not isinstance(rows, list) or len(rows) != min(params.get("resultsPerPage", 2000), max(0, total - start))):
+        return False
+    identities = set()
+    for row in rows:
+        entry = row.get("cve" if cve else "cpe", row) if isinstance(row, dict) else None
+        identifier = entry.get("id" if cve else "cpeName") if isinstance(entry, dict) else None
+        if (not isinstance(identifier, str) or len(identifier) > 1024 or identifier in identities
+                or not (CVE_ID.fullmatch(identifier) if cve else identifier.startswith("cpe:2.3:"))):
+            return False
+        identities.add(identifier)
+    return True
 _NETWORK_SLOTS = BoundedSemaphore(4)
 
 
@@ -178,6 +201,9 @@ class NvdClient:
             for item in page_items:
                 details = item.get("cve" if result_key == "vulnerabilities" else "cpe", item)
                 name = details.get("id" if result_key == "vulnerabilities" else "cpeName") if isinstance(details, dict) else None
+                if result_key == "products" and (not isinstance(name, str) or not name.startswith("cpe:2.3:")):
+                    self.metrics["nvdPartialResponses"] += 1
+                    raise NvdRequestError("Invalid NVD CPE product inventory", endpoint_label=label)
                 if isinstance(name, str):
                     if name in identities:
                         error = NvdRequestError("Duplicate record in NVD page inventory", endpoint_label=label)
@@ -201,11 +227,12 @@ class NvdClient:
         else:
             cached = self.cache.get(cache_key)
         cache_label = "cpe" if endpoint == NVD_CPE_ENDPOINT else "cve"
-        if cached is not None:
+        if cached is not None and _cacheable_page(endpoint, params, cached):
             self.metrics[cache_label + "CacheHits"] += 1
             LOGGER.info("NVD cache hit: endpoint=%s", _endpoint_label(endpoint))
             return cached
         self.metrics[cache_label + "CacheMisses"] += 1
+        self._page_expires_at = None
 
         headers = {"User-Agent": USER_AGENT}
         if self.api_key:
@@ -256,9 +283,10 @@ class NvdClient:
                 self._check_cancelled()
                 if not isinstance(data, dict):
                     raise NvdRequestError("Invalid NVD JSON response", retryable=False)
-                fetched_at = time.time()
-                self.cache.set(cache_key, endpoint, params, data, self.cache_ttl_hours)
-                self._page_expires_at = fetched_at + self.cache_ttl_hours * 3600
+                if _cacheable_page(endpoint, params, data):
+                    fetched_at = time.time()
+                    self.cache.set(cache_key, endpoint, params, data, self.cache_ttl_hours)
+                    self._page_expires_at = fetched_at + self.cache_ttl_hours * 3600
                 return data
             except NvdRequestError as error:
                 last_error = error

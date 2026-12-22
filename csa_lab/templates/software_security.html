@@ -35,6 +35,7 @@
         <ul>{% for installation in cve.installations %}<li>
           {% if model.options.includeEndpointDetails %}<a href="#{{ installation.softwareAnchor }}">{{ installation.endpoint }} installation</a>{% else %}{{ installation.endpoint }} installation{% endif %} · {{ "Affected" if installation.reviewState == "AFFECTED" else "Review applicability" }}.
           {{ installation.rationale }}
+          {% if installation.sourceResolution.status == "SOURCE_CONFLICT" %}<p><strong>Source conflict.</strong> Review applicability before choosing a remediation.</p>{% for conflict in installation.sourceResolution.conflicts|default([]) %}<p>{{ conflict.sources|join(" / ") }} · {{ conflict.description }}</p>{% endfor %}{% endif %}
           {% if installation.fixedVersions %}<p>Vendor fixed versions for this release line: {{ installation.fixedVersions|join(", ") }}</p>{% endif %}
           {% if installation.versionConstraints or installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution or installation.rawInstalledVersion != installation.installedVersion %}
           <details><summary>Technical evidence</summary>

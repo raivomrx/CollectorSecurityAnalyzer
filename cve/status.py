@@ -11,7 +11,24 @@ REASONS = {
     "ELIGIBLE_EVALUATIONS_UNRESOLVED": "Eligible-product or CVE evaluations remain unresolved.",
     "EVALUATION_COMPLETED": "All eligible software products were successfully evaluated.",
     "NO_PRODUCTS_EVALUATED": "No eligible software product was successfully evaluated.",
+    "ENRICHMENT_INTERRUPTED": "One or more vulnerability evidence checks were incomplete.",
+    "SOURCE_CONFLICT": "Authoritative evidence disagrees on one or more installations.",
 }
+
+
+def kev_display(count: int, state: str) -> str:
+    """Present observed KEV listings without implying unchecked absence."""
+    if state == "COMPLETE":
+        return str(count)
+    if count:
+        return f"{count} found · incomplete"
+    if state == "STALE":
+        return "Stale catalog"
+    if state in {"PARTIAL", "CANCELLED", "DEADLINE_EXCEEDED"}:
+        return "Incomplete"
+    if state in {"FAILED", "PROVIDER_BUSY"}:
+        return "Unavailable"
+    return "Not evaluated"
 
 
 def assessment_status(summary: dict[str, Any], collection_status: str | None = None,
@@ -34,6 +51,11 @@ def _decision(summary, collection_status=None, workflow_status=None):
         return "NOT_EVALUATED", "NO_ELIGIBLE_PRODUCTS"
     if summary.get("scanCompleted") is not True:
         return ("PARTIAL" if evaluated else "NOT_EVALUATED"), "SCAN_NOT_COMPLETED"
+    telemetry = summary.get("telemetry")
+    if isinstance(telemetry, dict) and telemetry.get("enrichmentIncomplete"):
+        return "PARTIAL", "ENRICHMENT_INTERRUPTED"
+    if summary.get("unresolvedSourceConflicts"):
+        return "PARTIAL", "SOURCE_CONFLICT"
     unresolved = (evaluated != eligible or summary.get("coverageComplete") is False
                   or any(summary.get(key, 0) for key in
                          ("notEvaluatedProducts", "unresolvedCveEvaluations", "apiErrorCount"))
@@ -76,9 +98,14 @@ def normalize_metadata(summary: dict[str, Any], collection_status: str | None = 
     return result
 
 
-def scan_metadata(summary, collection_status: str) -> dict[str, Any]:
+def scan_metadata(summary, collection_status: str, enrichment=None) -> dict[str, Any]:
     """Use the same boundary checks in analyzer metadata and CVE-001."""
     return normalize_metadata({
+        "status": "CANCELLED" if summary.telemetry.get("cancelled") else "NOT_EVALUATED",
+        "telemetry": summary.telemetry,
+        "unresolvedSourceConflicts": any(row.reason_code in {"SOURCE_CONFLICT", "CHROME_SOURCE_SCOPE_CONFLICT"}
+                                         for row in summary.assessments) or bool(enrichment and any(
+                                             row.applicability_resolution.value == "SOURCE_CONFLICT" for row in enrichment.assessments)),
         "scanCompleted": summary.scan_complete,
         "softwareCollectionStatus": collection_status,
         "cveEligibleProducts": summary.eligible_products,

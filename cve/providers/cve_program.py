@@ -16,6 +16,9 @@ from typing import Any
 
 import requests
 
+from cve.control import AnalysisControl
+from cve.discovery_snapshot import CVE_ID
+from cve.exceptions import CveScanCancelled
 from cve.enrichment_models import (
     AffectedVersionRange,
     ReferenceRecord,
@@ -182,6 +185,7 @@ class CveProgramProvider(VulnerabilityDataProvider):
         session: requests.Session | None = None,
         timeout: int = 30,
         sleep=time.sleep,
+        refresh: bool = False,
     ) -> None:
         """Create a CVE Program provider."""
 
@@ -200,27 +204,33 @@ class CveProgramProvider(VulnerabilityDataProvider):
         self.session = session or requests.Session()
         self.timeout = timeout
         self.sleep = sleep
+        self.refresh = refresh
         self.cache = cache or CveProgramCache(source_identity=self._source_identity())
         self._records_loaded = 0
         self.metrics = {"cveProgramCacheHits": 0, "cveProgramCacheMisses": 0, "cveProgramRequests": 0, "cveProgramStaleHits": 0}
         self._used_stale_cache = False
         self._partial = False
+        self._state = None
         self._error_message: str | None = None
         if self._configuration_error is None:
             self._configuration_error = self._validate_configuration()
         if self._configuration_error:
             self._error_message = self._configuration_error
 
-    def enrich(self, cve_id: str) -> SourceEnrichment | None:
+    def enrich(self, cve_id: str, *, cancel_event=None) -> SourceEnrichment | None:
         """Return CVE Program enrichment for one CVE."""
 
         if not self.enabled:
             return None
         if self._configuration_error:
             return None
+        self._used_stale_cache = self._partial = False
+        self._error_message = None
+        self._state = None
         try:
-            payload, used_stale = self._load_record(cve_id)
-            if payload is None:
+            payload, used_stale = self._load_record(cve_id, cancel_event)
+            if payload is None or payload["cveMetadata"].get("state") == "REJECTED":
+                self._state = "NOT_FOUND"
                 return None
             self._records_loaded += 1
             LOGGER.info("CVE Program record loaded: %s", cve_id)
@@ -229,9 +239,12 @@ class CveProgramProvider(VulnerabilityDataProvider):
                 enrichment.warnings.append("Using stale CVE Program cache")
                 self._partial = True
             return enrichment
+        except CveScanCancelled:
+            raise
         except Exception as error:
-            LOGGER.warning("CVE Program provider unavailable: %s", error)
-            self._error_message = str(error)
+            LOGGER.warning("CVE Program provider unavailable: %s", type(error).__name__)
+            self._error_message = "CVE Program record unavailable or invalid"
+            self._state = "FAILED"
             return None
 
     def status(self):
@@ -247,9 +260,10 @@ class CveProgramProvider(VulnerabilityDataProvider):
             records_loaded=self._records_loaded,
             error_message=self._error_message,
             partial=self._partial,
+            state=self._state,
         )
 
-    def _load_record(self, cve_id: str) -> tuple[dict[str, Any] | None, bool]:
+    def _load_record(self, cve_id: str, cancel_event=None) -> tuple[dict[str, Any] | None, bool]:
         """Load one CVE Program record."""
 
         if self.mode == CveProgramMode.LOCAL_MIRROR:
@@ -260,23 +274,32 @@ class CveProgramProvider(VulnerabilityDataProvider):
             if not path.exists():
                 return None, False
             data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else None, False
+            return _validate_payload(data, cve_id), False
 
         cached = self.cache.get(cve_id)
-        if cached is not None:
-            self.metrics["cveProgramCacheHits"] += 1
-            return cached, False
+        if cached is not None and not self.refresh:
+            try:
+                cached = _validate_payload(cached, cve_id)
+                self.metrics["cveProgramCacheHits"] += 1
+                return cached, False
+            except ValueError:
+                LOGGER.warning("Invalid cached CVE Program record ignored")
         self.metrics["cveProgramCacheMisses"] += 1
         url = f"{self.raw_base_url}/{cve_record_relative_path(cve_id).as_posix()}"
         try:
-            data = self._get_remote_json(url)
-            if isinstance(data, dict):
+            data = self._get_remote_json(url, cancel_event)
+            if data is not None:
+                data = _validate_payload(data, cve_id)
+                AnalysisControl(cancel_event).check()
                 self.cache.set(cve_id, data, self.cache_ttl_hours)
                 return data, False
             return None, False
+        except CveScanCancelled:
+            raise
         except Exception:
             stale = self.cache.get_stale(cve_id) if self.allow_stale_cache else None
             if stale is not None:
+                stale = _validate_payload(stale, cve_id)
                 self.metrics["cveProgramStaleHits"] += 1
                 LOGGER.warning("Using stale CVE Program cache")
                 self._used_stale_cache = True
@@ -284,45 +307,56 @@ class CveProgramProvider(VulnerabilityDataProvider):
                 return stale, True
             raise
 
-    def _get_remote_json(self, url: str) -> dict[str, Any] | None:
+    def _get_remote_json(self, url: str, cancel_event=None) -> dict[str, Any] | None:
         """Fetch one CVE Program remote record with controlled retry semantics."""
 
         last_error: Exception | None = None
+        control = AnalysisControl(cancel_event)
         for attempt in range(self.max_retries + 1):
+            control.check()
             try:
                 self.metrics["cveProgramRequests"] += 1
                 response = self.session.get(url, timeout=self.timeout)
+                control.check()
                 if response.status_code == 404:
                     return None
                 if response.status_code == 429 or response.status_code >= 500:
                     retry_after = response.headers.get("Retry-After") if hasattr(response, "headers") else None
                     if retry_after:
-                        self._sleep_retry_after(retry_after)
+                        self._sleep_retry_after(retry_after, control)
                     raise RuntimeError(f"CVE Program transient HTTP status: {response.status_code}")
                 if 400 <= response.status_code < 500:
                     raise ValueError(f"CVE Program permanent HTTP status: {response.status_code}")
                 response.raise_for_status()
                 data = response.json()
-                return data if isinstance(data, dict) else None
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid CVE Program response")
+                return data
             except ValueError:
                 raise
             except (requests.Timeout, requests.ConnectionError, RuntimeError) as error:
                 last_error = error
                 if attempt >= self.max_retries:
                     break
-                self.sleep(min(2 ** attempt, 8))
+                self._wait(min(2 ** attempt, 8), control)
             except requests.RequestException as error:
                 raise ValueError("CVE Program permanent request failure") from error
         raise RuntimeError(str(last_error))
 
-    def _sleep_retry_after(self, value: str) -> None:
+    def _wait(self, seconds, control):
+        if control.cancel_event is None:
+            self.sleep(seconds)
+        else:
+            control.wait(seconds)
+
+    def _sleep_retry_after(self, value: str, control) -> None:
         """Sleep according to Retry-After seconds when valid."""
 
         try:
             delay = max(0, int(value))
         except ValueError:
             return
-        self.sleep(delay)
+        self._wait(min(delay, 30), control)
 
     def _validate_configuration(self) -> str | None:
         """Validate provider mode and required paths."""
@@ -344,6 +378,18 @@ class CveProgramProvider(VulnerabilityDataProvider):
         if self.mode == CveProgramMode.LOCAL_MIRROR:
             return str(self.local_repository_path.resolve()) if self.local_repository_path else "LOCAL_MIRROR"
         return self.raw_base_url
+
+
+def _validate_payload(data, expected_id):
+    metadata = data.get("cveMetadata") if isinstance(data, dict) else None
+    containers = data.get("containers") if isinstance(data, dict) else None
+    if (not isinstance(metadata, dict) or metadata.get("cveId") != expected_id or not CVE_ID.fullmatch(expected_id)
+            or data.get("dataVersion") not in {"5.0", "5.1", "5.1.1", "5.2", "5.2.0"}
+            or metadata.get("state", "PUBLISHED") not in {"PUBLISHED", "REJECTED"}
+            or not isinstance(containers, dict) or not isinstance(containers.get("cna"), dict)
+            or not containers["cna"]):
+        raise ValueError("Invalid CVE Program record schema or identity")
+    return data
 
 
 def cve_record_relative_path(cve_id: str) -> Path:
@@ -495,7 +541,16 @@ def _parse_container(
         if isinstance(item, dict) and item.get("value")
     ]
     weaknesses = _parse_problem_types(container.get("problemTypes", []))
-    affected = parse_cna_affected(container.get("affected", []), source) if isinstance(container.get("affected", []), list) else []
+    items = container.get("affected", [])
+    scoped = []
+    for row in items if isinstance(items, list) else ():
+        if not isinstance(row, dict):
+            continue
+        conditions = [field for field in ("programFiles", "programRoutines", "cpes", "collectionURL") if row.get(field)]
+        if conditions:
+            row = {**row, "modules": conditions}
+        scoped.append(row)
+    affected = parse_cna_affected(scoped, source)
     if not affected:
         warnings.append("CNA affected data missing")
 
