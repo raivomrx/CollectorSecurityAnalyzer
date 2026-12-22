@@ -38,4 +38,14 @@ python -W error::ResourceWarning -m unittest discover -s tests -v
 powershell.exe -NoProfile -File scripts/Invoke-CollectorTests.ps1 -Path tests/powershell -ResultPath test-artifacts/audit3/pester.xml
 ```
 
+The 5.7.1 Windows installer was built from `a267c13058187007d3d695b1b2c345f62b62003c` on 2026-12-22 at 15:50:47 Europe/Tallinn. The GitHub archive digest, included build record, checksum file and local installer SHA-256 agreed. The setup was installed on the clean hosted Windows runner, where the installed application matched the build. The setup Authenticode status is `NotSigned`. The installer is a private Lab pilot candidate. [GitHub Actions build](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51073906928) · [Verified installer ZIP](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51073906928/artifacts/17553941814)
+
+`CSA-Lab-Setup.exe` SHA-256
+
+```text
+9e4c9786560091f7ecfde5b6b9f3593a924443665a89477c21a617a6810a9db8
+```
+
+The verified portable package from the same build ran as a Windows standard user in three isolated loopback assessments. The EXE, PowerShell and CMD each produced a signed receipt. Their authenticated engine files, profile digest and privacy policy digest agreed. Independent receipt and provenance signature verification passed for all three transports.
+
 For product-owner acceptance, use two unique authorized Windows endpoints and fresh invitations. Run EXE on LAB and Quick Run on HOME as standard user, once cold and again warm. Repeat cancellation separately, verify the expected KEV IDs from the same CISA catalogue, reconcile base findings, scope, KEV and P1 in HTML, and confirm the signed receipts and HTML digests. Share aggregate observations and retain the underlying evidence locally.

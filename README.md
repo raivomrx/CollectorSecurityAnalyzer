@@ -2,12 +2,12 @@
 
 ## Download Collector Security Analyzer (CSA) for Windows
 
-### Latest verified pilot installer, version 5.7.0.6
+### Latest verified pilot installer, version 5.7.1
 
-**[Download the Windows 5.7.0.6 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415/artifacts/17204569839)**
+**[Download the Windows 5.7.1 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51073906928/artifacts/17553941814)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51073906928),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open Collector Security Analyzer (CSA) and create a **new assessment** to obtain the updated Collector.
@@ -15,12 +15,12 @@
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Installer **5.7.0.6** was built on **2026-12-18 at 09:34:28 Europe/Tallinn**.
-It uses [source commit c8830f7](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/c8830f7cb0e84fc9246fd6a3076c70a6ed780a00).
+Installer **5.7.1** was built on **2026-12-22 at 15:50:47 Europe/Tallinn**.
+It uses [source commit a267c13](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/a267c13058187007d3d695b1b2c345f62b62003c).
 The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-3f73276d53a4095c8c10c050aa11779842469f996e7c389800bdb487e65764e7
+9e4c9786560091f7ecfde5b6b9f3593a924443665a89477c21a617a6810a9db8
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -40,6 +40,11 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [5.7.1 audit corrections and validation](docs/sprint-5.7.1-audit3.md)
+cover retained KEV evidence, incomplete checks, P1 applicability disputes and Collector evidence states.
+The [previous 5.7.0.6 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/50249031415/artifacts/17204569839)
+is available for rollback while the Actions artifact is retained.
 
 The [5.7.0.6 validation notes](docs/sprint-5.7.0.6-intelligence-performance.md)
 cover Lab intelligence refresh, controlled performance, source coverage, Chrome applicability and the report.
