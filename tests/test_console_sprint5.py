@@ -218,7 +218,7 @@ class CapabilityAndSessionTests(Sprint5TestCase):
         manifest = verify_collector_package(output)
         self.assertEqual(manifest["sessionId"], self.session.session_id)
         self.assertEqual(manifest["collectorVersion"], COLLECTOR_VERSION)
-        self.assertEqual(COLLECTOR_VERSION, "5.7.1")
+        self.assertEqual(COLLECTOR_VERSION, "5.7.1.1")
         self.assertIn("collectorBuildCommit", manifest)
         self.assertTrue(
             str(manifest["collectorBuildDigest"]).startswith("sha256:")
@@ -754,6 +754,8 @@ class OfflineAndArchiveTests(Sprint5TestCase):
         self.assertTrue(
             verify_receipt(receipt, self.session.tls_certificate_path)
         )
+        self.assertEqual(SubmissionService(self.storage).load_accepted_package(
+            self.assessment.assessment_id, submission_id).package_digest, package.package_digest)
         with self.assertRaises(SubmissionRejected):
             service.import_file(
                 self.assessment.assessment_id, envelope, analyze=False

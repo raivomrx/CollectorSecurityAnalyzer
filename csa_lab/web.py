@@ -123,7 +123,7 @@ def _admin_handler_factory(application: LabAdminServer):
     service = application.service
 
     class AdminHandler(BaseHTTPRequestHandler):
-        server_version = "CSA-Lab-Admin/5.7.1"
+        server_version = "CSA-Lab-Admin/5.7.1.1"
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
@@ -412,6 +412,13 @@ def _admin_handler_factory(application: LabAdminServer):
                     )
                 elif action == "cve-analysis-cancel":
                     self._json(HTTPStatus.OK, {"progress": service.cancel_cve_analysis(assessment_id)})
+                elif action == "retry-endpoint-analysis":
+                    data = self._read_json(MAX_JSON)
+                    submission_id = data.get("submissionId")
+                    if set(data) != {"submissionId"} or not isinstance(submission_id, str) or not submission_id:
+                        raise ValueError("A submission ID is required.")
+                    service.retry_endpoint_analysis(assessment_id, submission_id)
+                    self._json(HTTPStatus.OK, {"status": "COMPLETE"})
                 elif action == "report":
                     data = self._read_json(MAX_JSON)
                     report = service.generate_unified_report(
@@ -593,7 +600,10 @@ def _assessment_payload(
     from csa_lab.pilot_launch import PilotLaunchService
     session = service.sessions.load_session(assessment_id, state.session_id)
     distribution = DistributionPolicy() if TrustedGrantStore(service.storage).required(session) else DistributionPolicy.from_session(session)
-    endpoints = service.dashboard(assessment_id)
+    from csa_console.fleet import FleetAnalyzer, submission_progress
+    from cve.status import normalize_metadata
+    fleet_data = FleetAnalyzer(service.storage).load_latest_endpoint_data(assessment_id)
+    endpoints = service.dashboard(assessment_id, fleet_data=fleet_data)
     try:
         audit = service.audit_status(assessment_id)
     except Exception:
@@ -627,9 +637,11 @@ def _assessment_payload(
             else ""
         ),
         "endpoints": model_to_dict(endpoints),
-        "acceptedSubmissionCount": len(
-            service.submissions.list_submissions(assessment_id)
-        ),
+        **submission_progress(*fleet_data),
+        "assessedCveStatuses": sorted({
+            normalize_metadata(row.get("cveSummary", {}), workflow_status=row.get("cveAnalysisStatus"))["status"]
+            for row in fleet_data[0]
+        }),
         "rejectedSubmissionCount": len(rejected),
         "audit": audit,
     }

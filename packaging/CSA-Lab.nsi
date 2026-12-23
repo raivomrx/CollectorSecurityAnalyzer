@@ -2,8 +2,8 @@ Unicode True
 !include "MUI2.nsh"
 
 !define PRODUCT_NAME "Collector Security Analyzer (CSA)"
-!define PRODUCT_VERSION "5.7.1"
-!define WINDOWS_FILE_VERSION "5.7.1.0"
+!define PRODUCT_VERSION "5.7.1.1"
+!define WINDOWS_FILE_VERSION "5.7.1.1"
 !define PRODUCT_PUBLISHER "Collector Security Analyzer (CSA)"
 !define PRODUCT_EXE "CSA-Lab.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CSA Lab"

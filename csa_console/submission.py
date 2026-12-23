@@ -8,6 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+
 from csa_console.audit import ConsoleAuditLog
 from csa_console.canonical import (
     path_lock,
@@ -24,7 +27,7 @@ from csa_console.package import (
     PackageValidationError,
     ValidatedPackage,
 )
-from csa_console.receipts import sign_receipt
+from csa_console.receipts import sign_receipt, verify_receipt
 from csa_console.serde import model_to_dict
 from csa_console.sessions import AssessmentSessionService, SessionError
 from csa_console.storage import AssessmentStorage
@@ -41,6 +44,10 @@ class SubmissionRejected(ValueError):
         super().__init__(safe_message)
         self.state = state
         self.safe_message = safe_message
+
+
+class AcceptedEvidenceError(ValueError):
+    """Report a safe refusal to reopen recorded evidence."""
 
 
 class SubmissionService:
@@ -324,11 +331,65 @@ class SubmissionService:
 
         return self._load_index(assessment_id)
 
+    def load_accepted_package(self, assessment_id: str, submission_id: str) -> ValidatedPackage:
+        """Verify and reopen an accepted package without changing its authorization."""
+        rows = [row for row in self.list_submissions(assessment_id) if row.get("submissionId") == submission_id]
+        if len(rows) != 1 or rows[0].get("state") != SubmissionState.EVIDENCE_ACCEPTED.value:
+            raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-ENTRY")
+        entry = rows[0]
+        try:
+            session = self.sessions.load_session(assessment_id, entry["sessionId"])
+            transport = entry["transport"]
+            status_by_transport = {"HTTPS": "ACCEPTED", "OFFLINE_ENCRYPTED": "ACCEPTED_OFFLINE"}
+            if entry.get("assessmentId") != assessment_id or transport not in status_by_transport:
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-ENTRY")
+            receipt = self.storage.read_json(assessment_id, "submissions", "accepted", f"{submission_id}.receipt.json")
+            cert_path = session.tls_certificate_path
+            certificate = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+            expected = {"assessmentId": assessment_id, "sessionId": session.session_id,
+                        "submissionId": submission_id, "packageDigest": entry["packageDigest"],
+                        "validationStatus": status_by_transport[transport]}
+            if (sha256_bytes(certificate.public_bytes(serialization.Encoding.DER)) != session.tls_fingerprint
+                    or any(receipt.get(key) != value for key, value in expected.items())
+                    or not verify_receipt(receipt, cert_path)):
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-RECEIPT")
+            archive = self.storage.path(assessment_id, "submissions", "accepted", f"{submission_id}.csa.zip")
+            with archive.open("rb") as stream:
+                data = stream.read(session.maximum_package_size + 1)
+            transport_digest = entry.get("transportDigest")
+            if ((transport == "HTTPS" and not transport_digest)
+                    or (transport_digest and transport_digest != sha256_bytes(data))):
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-ARCHIVE")
+            package = EvidencePackageValidator(maximum_package_size=session.maximum_package_size).validate_recorded(
+                data, assessment_id=assessment_id, session_id=session.session_id, submission_id=submission_id,
+                profile_digest=session.collection_profile_digest, verified_receipt_digest=receipt["packageDigest"],
+            )
+            if (package.manifest["deviceId"] != entry["deviceId"] or package.manifest["collectorBuildDigest"]
+                    not in session.report_configuration.get("trustedCollectorBuildDigests", [])):
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-COLLECTOR")
+            from csa_console.trusted_grants import TrustedGrantStore
+            from csa_console.trust_receipts import verify_trust_receipt
+            grants = TrustedGrantStore(self.storage)
+            if grants.required(session):
+                grants.require_evidence_binding(session, submission_id, transport, package)
+                trust = self.storage.read_json(assessment_id, "submissions", "accepted", f"{submission_id}.trust.json")
+                if not verify_trust_receipt(trust, session=session, receipt=receipt, manifest=package.manifest,
+                                            transport=transport,
+                                            source=grants.submission_provenance(session, submission_id, transport)):
+                    raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-TRUST")
+            return package
+        except AcceptedEvidenceError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-EVIDENCE") from error
+
     def update_processing_state(
         self,
         assessment_id: str,
         submission_id: str,
         state: str,
+        *,
+        analysis_error: dict[str, Any] | None = None,
     ) -> None:
         """Persist one allowlisted endpoint processing transition."""
 
@@ -350,7 +411,13 @@ class SubmissionService:
             matched = False
             for item in index:
                 if item.get("submissionId") == submission_id:
+                    if state == "ERROR" and item.get("processingState") == state and analysis_error is None:
+                        return
                     item["processingState"] = state
+                    if analysis_error is not None:
+                        item["analysisError"] = analysis_error
+                    elif state != "ERROR":
+                        item.pop("analysisError", None)
                     matched = True
                     break
             if not matched:

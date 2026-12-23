@@ -34,7 +34,7 @@ from csa_console.collector_package import (
     verify_collector_package,
 )
 from csa_console.enums import SessionStatus
-from csa_console.fleet import FleetAnalyzer
+from csa_console.fleet import FleetAnalyzer, submission_progress
 from csa_console.identifiers import utc_text
 from csa_console.offline import OfflineImportService
 from csa_console.portal import (
@@ -109,7 +109,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.1", "processId": os.getpid()},
+            {"version": "5.7.1.1", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -320,10 +320,10 @@ class LabApplicationService:
             key=lambda item: (item.created_at, item.assessment_id),
             reverse=True,
         ):
-            submissions = self.submissions.list_submissions(state.assessment_id)
-            latest, all_items, _index = FleetAnalyzer(
+            fleet_data = FleetAnalyzer(
                 self.storage
             ).load_latest_endpoint_data(state.assessment_id)
+            progress = submission_progress(*fleet_data)
             values.append(
                 {
                     "assessmentId": state.assessment_id,
@@ -331,9 +331,10 @@ class LabApplicationService:
                     "createdAt": state.created_at,
                     "status": state.status.value,
                     "expectedEndpoints": state.expected_endpoints,
-                    "uniqueEndpoints": len(latest),
-                    "acceptedSubmissions": len(submissions),
-                    "duplicateSubmissions": max(0, len(all_items) - len(latest)),
+                    "uniqueEndpoints": progress["acceptedEndpointCount"],
+                    "acceptedSubmissions": progress["acceptedSubmissionCount"],
+                    "duplicateSubmissions": progress["acceptedSubmissionCount"] - progress["acceptedEndpointCount"],
+                    **progress,
                     "reportStatus": (
                         "GENERATED" if state.report_path else "NOT_GENERATED"
                     ),
@@ -693,10 +694,10 @@ class LabApplicationService:
             f"{self.join_code(assessment_id)}/"
         )
 
-    def dashboard(self, assessment_id: str) -> list[EndpointDashboardItem]:
+    def dashboard(self, assessment_id: str, *, fleet_data=None, include_pending=True) -> list[EndpointDashboardItem]:
         """Build a latest-submission endpoint dashboard."""
 
-        latest, _all, index = FleetAnalyzer(
+        latest, _all, index = fleet_data if fleet_data is not None else FleetAnalyzer(
             self.storage
         ).load_latest_endpoint_data(assessment_id)
         metadata = {
@@ -735,7 +736,7 @@ class LabApplicationService:
                 "accepted",
                 f"{submission_id}.receipt.json",
             )
-            receipt_status = "VERIFIED" if receipt_path.exists() else "MISSING"
+            receipt_status = "RECORDED" if receipt_path.exists() else "MISSING"
             result.append(
                 EndpointDashboardItem(
                     device_id=str(endpoint.get("deviceId", "UNKNOWN")),
@@ -776,6 +777,8 @@ class LabApplicationService:
                         evidence.get("softwareCollection", {}).get("status", "NOT_EVALUATED"), endpoint.get("cveAnalysisStatus", "NOT_PERFORMED")),
                 )
             )
+        if not include_pending:
+            return result
         pending_states = {
             "RECEIVED": EndpointUiStatus.RECEIVED,
             "VALIDATING": EndpointUiStatus.VALIDATING,
@@ -808,9 +811,11 @@ class LabApplicationService:
                     integrity_level="PENDING",
                     is_elevated=False,
                     local_administrator_member=None,
-                    receipt_status="PENDING",
+                    receipt_status=("RECORDED" if self.storage.path(assessment_id, "submissions", "accepted",
+                        f"{submission_id}.receipt.json").is_file() else "MISSING"),
                     evidence_digest=str(item.get("packageDigest", "")),
-                    cve_analysis_status="PENDING",
+                    cve_analysis_status="NOT_PERFORMED",
+                    analysis_error=item.get("analysisError", {}),
                 )
             )
         latest_by_device: dict[str, EndpointDashboardItem] = {}
@@ -821,6 +826,28 @@ class LabApplicationService:
         return [
             latest_by_device[key] for key in sorted(latest_by_device)
         ]
+
+    def retry_endpoint_analysis(self, assessment_id: str, submission_id: str) -> None:
+        """Recover one committed endpoint on the local assessor console."""
+        from csa_console.submission import AcceptedEvidenceError
+
+        with self._lock, self._cve_lock:
+            state = self.load_state(assessment_id)
+            if self._cve_jobs.get(assessment_id, {}).get("state") in {"RUNNING", "CANCELLING"}:
+                raise ValueError("Wait for the running CVE analysis before retrying endpoint analysis.")
+            pipeline = ConsoleAnalysisPipeline(self.storage)
+            try:
+                recovered = pipeline.recover_accepted_analysis(assessment_id, submission_id)
+            except AcceptedEvidenceError:
+                raise
+            except Exception:
+                raise ValueError("CSA-ENDPOINT-ANALYSIS-FAILED") from None
+            if recovered and state.report_path:
+                state.report_path = ""
+                state.report_generated_at = ""
+                if state.status == LabAssessmentStatus.COMPLETED:
+                    state.status = LabAssessmentStatus.READY_FOR_REPORT
+                self._write_state(state)
 
     def import_offline(
         self, assessment_id: str, package_path: str | Path
@@ -1039,7 +1066,7 @@ class LabApplicationService:
             if state.status == LabAssessmentStatus.COMPLETED:
                 state.status = LabAssessmentStatus.READY_FOR_REPORT
             self._write_state(state)
-        return self.dashboard(assessment_id)
+        return self.dashboard(assessment_id, include_pending=False)
 
     def start_cve_analysis(self, assessment_id: str) -> dict[str, Any]:
         """Start one auditable CVE analysis job in the background."""
@@ -1267,7 +1294,7 @@ class LabApplicationService:
             raise ValueError(
                 "Stop collection before generating the final report"
             )
-        endpoints = self.dashboard(assessment_id)
+        endpoints = self.dashboard(assessment_id, include_pending=False)
         if not any(
             item.status == EndpointUiStatus.COMPLETE for item in endpoints
         ):
@@ -1360,7 +1387,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.1",
+            "applicationVersion": "5.7.1.1",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,

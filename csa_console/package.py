@@ -191,7 +191,26 @@ class EvidencePackageValidator:
         expected_profile_digest: str,
     ) -> ValidatedPackage:
         """Validate a package against an open session contract."""
+        return self._validate(
+            archive_bytes, expected_assessment_id, expected_session_id, expected_submission_id,
+            expected_profile_digest, expected_nonce=expected_nonce, enrollment_token=enrollment_token,
+        )
 
+    def validate_recorded(
+        self, archive_bytes: bytes, *, assessment_id: str, session_id: str, submission_id: str,
+        profile_digest: str, verified_receipt_digest: str,
+    ) -> ValidatedPackage:
+        """Validate local accepted evidence against a previously verified server receipt."""
+        return self._validate(
+            archive_bytes, assessment_id, session_id, submission_id, profile_digest,
+            recorded_digest=verified_receipt_digest,
+        )
+
+    def _validate(
+        self, archive_bytes: bytes, expected_assessment_id: str, expected_session_id: str,
+        expected_submission_id: str, expected_profile_digest: str, *, expected_nonce: str | None = None,
+        enrollment_token: str | None = None, recorded_digest: str | None = None,
+    ) -> ValidatedPackage:
         members = self._safe_members(archive_bytes)
         manifest = self._parse_canonical_object(
             members["manifest.json"], "manifest.json"
@@ -297,11 +316,16 @@ class EvidencePackageValidator:
             raise PackageValidationError(
                 "REJECTED_SCHEMA", "Integrity binding is missing"
             )
-        if binding.get("nonce") != expected_nonce:
+        bound_nonce = binding.get("nonce")
+        if (not isinstance(bound_nonce, str) or not bound_nonce
+                or (recorded_digest is None and bound_nonce != expected_nonce)):
             raise PackageValidationError(
                 "REJECTED_REPLAY", "Submission nonce binding is invalid"
             )
-        if binding.get("files") != declared_files:
+        if (binding.get("files") != declared_files
+                or binding.get("assessmentId") != expected_assessment_id
+                or binding.get("sessionId") != expected_session_id
+                or binding.get("submissionId") != expected_submission_id):
             raise PackageValidationError(
                 "REJECTED_DIGEST", "Integrity file binding is invalid"
             )
@@ -317,26 +341,22 @@ class EvidencePackageValidator:
         expected_signed = {
             "sessionId": expected_session_id,
             "submissionId": manifest["submissionId"],
-            "nonce": expected_nonce,
+            "nonce": bound_nonce,
             "packageDigest": package_digest,
         }
         if signed != expected_signed:
             raise PackageValidationError(
                 "REJECTED_DIGEST", "Submission signature binding is invalid"
             )
-        expected_signature = base64.b64encode(
-            hmac.digest(
-                enrollment_token.encode("utf-8"),
-                canonical_bytes(expected_signed),
-                "sha256",
-            )
-        ).decode("ascii")
-        if not hmac.compare_digest(
-            str(signature.get("signature", "")), expected_signature
-        ):
-            raise PackageValidationError(
-                "REJECTED_TOKEN", "Submission signature is invalid"
-            )
+        if recorded_digest is not None:
+            if package_digest != recorded_digest:
+                raise PackageValidationError("REJECTED_DIGEST", "Accepted receipt digest mismatch")
+        else:
+            expected_signature = base64.b64encode(hmac.digest(
+                (enrollment_token or "").encode("utf-8"), canonical_bytes(expected_signed), "sha256",
+            )).decode("ascii")
+            if not enrollment_token or not hmac.compare_digest(str(signature.get("signature", "")), expected_signature):
+                raise PackageValidationError("REJECTED_TOKEN", "Submission signature is invalid")
         self._validate_capability_results(capability_results)
         scanner = SensitiveDataScanner()
         for value in (evidence, capability_results, collection_log):

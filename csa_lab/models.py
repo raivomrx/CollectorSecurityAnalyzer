@@ -178,3 +178,4 @@ class EndpointDashboardItem:
     capability_gaps: list[dict[str, Any]] = field(default_factory=list)
     cve_analysis_status: str = "NOT_PERFORMED"
     cve_summary: dict[str, Any] = field(default_factory=dict)
+    analysis_error: dict[str, Any] = field(default_factory=dict)

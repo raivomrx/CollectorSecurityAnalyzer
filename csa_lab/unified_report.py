@@ -251,7 +251,8 @@ class UnifiedReportGenerator:
         remediation_plan = _remediation_plan(_priority_actions(endpoints, fleet_findings, software_actions, limit=None),
                                             fleet_findings, software_actions)
         for action in remediation_plan:
-            action["anchorId"] = "action-" + sha256_value([action["action"], action["affectedEndpoints"], action["relatedFindings"]]).split(":", 1)[1][:16]
+            if "anchorId" not in action:
+                action["anchorId"] = "action-" + sha256_value([action["action"], action["affectedEndpoints"], action["relatedFindings"]]).split(":", 1)[1][:16]
         priority_actions = remediation_plan[:5]
         main_limitations = _main_coverage_limitations(endpoints, cve)
         executive_endpoint_metrics = _executive_endpoint_metrics(endpoints)
@@ -326,7 +327,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1",
+            "reportVersion": "CSA-5.7.1.1",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -356,6 +357,7 @@ class UnifiedReportGenerator:
             "scope": {
                 "uniqueEndpointCount": fleet.endpoint_count,
                 "endpointsAssessed": fleet.endpoint_count,
+                "endpointsAccepted": fleet.accepted_endpoint_count,
                 "submissionCount": fleet.submission_count,
                 "latestSubmissionCount": len(endpoints),
                 "duplicateSubmissionCount": (
@@ -363,6 +365,7 @@ class UnifiedReportGenerator:
                 ),
                 "rejectedSubmissionCount": fleet.rejected_submission_count,
                 "analysisPendingCount": fleet.analysis_pending_count,
+                "analysisFailedCount": fleet.analysis_failed_count,
                 "transportCounts": dict(
                     sorted(
                         Counter(
@@ -3324,6 +3327,7 @@ def _software_remediation(endpoints, relationships):
 
     return [
         {**{key: value for key, value in row.items() if key != "_priorityKey"},
+         "anchorId": "action-software-" + sha256_value(key).split(":", 1)[1][:16],
          "affectedEndpoints": sorted(row["affectedEndpoints"]), "relatedFindings": sorted(row["relatedFindings"]),
          "softwareLinks": sorted(row["softwareLinks"].values(), key=lambda link: (link["label"], link["anchor"])),
          "installationCves": [
@@ -3331,7 +3335,7 @@ def _software_remediation(endpoints, relationships):
              for anchor, ids in sorted(row["installationCves"].items())
          ],
          "sources": sorted(row["sources"])}
-        for row in grouped.values()
+        for key, row in grouped.items()
     ]
 
 

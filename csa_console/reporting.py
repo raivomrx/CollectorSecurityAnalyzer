@@ -137,10 +137,12 @@ class ConsoleReportGenerator:
             },
             "fleet": {
                 "endpointCount": fleet.endpoint_count,
+                "acceptedEndpointCount": fleet.accepted_endpoint_count,
                 "submissionCount": fleet.submission_count,
                 "duplicateEndpointSubmissionCount": fleet.duplicate_endpoint_submission_count,
                 "rejectedSubmissionCount": fleet.rejected_submission_count,
                 "analysisPendingCount": fleet.analysis_pending_count,
+                "analysisFailedCount": fleet.analysis_failed_count,
                 "averageCoveragePercent": fleet.average_coverage_percent,
                 "fleetRiskScore": fleet.fleet_risk_score,
                 "riskRating": fleet.risk_rating,

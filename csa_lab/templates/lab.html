@@ -77,10 +77,10 @@
       </div>
 
       <div class="metric-strip">
-        <div><span>Unique endpoints</span><strong id="endpoint-count">0 / 0</strong></div>
-        <div><span>Accepted submissions</span><strong id="submission-count">0</strong></div>
-        <div><span>Audit</span><strong id="audit-status">Checking</strong></div>
-        <div><span>Report</span><strong id="report-status">Not generated</strong></div>
+        <div><span>Accepted endpoints</span><strong id="endpoint-count">0 / 0</strong></div>
+        <div><span>Assessed endpoints</span><strong id="assessed-endpoint-count">0 / 0</strong></div>
+        <div><span>Failed analyses</span><strong id="failed-analysis-count">0</strong></div>
+        <div><span>Awaiting analysis</span><strong id="pending-analysis-count">0</strong></div>
       </div>
 
       <section class="collection-band">
@@ -121,7 +121,7 @@
 
       <section class="endpoint-band">
         <div class="section-toolbar">
-          <div><h2>Endpoints</h2><p id="endpoint-summary" class="muted">No analyzed endpoints received.</p></div>
+          <div><h2>Endpoints</h2><p class="muted">Accepted submissions <strong id="submission-count">0</strong> · Audit <span id="audit-status">Checking</span></p></div>
           <div class="action-row">
             <label class="file-button">Import Offline Package<input id="offline-file" type="file" accept=".csa,application/json"></label>
             <button id="refresh-assessment" class="icon-button" type="button" title="Refresh assessment" aria-label="Refresh assessment">&#8635;</button>
@@ -129,8 +129,8 @@
         </div>
         <div class="table-scroll">
           <table>
-            <thead><tr><th>Endpoint</th><th>Status</th><th>Transport</th><th>Core coverage</th><th>Control results</th><th>CVE analysis</th><th>Context</th><th>Last received</th></tr></thead>
-            <tbody id="endpoint-table"><tr><td colspan="8">No endpoints received.</td></tr></tbody>
+            <thead><tr><th>Endpoint</th><th>Analysis status</th><th>Transport</th><th>Core coverage</th><th>Control results</th><th>CVE analysis</th><th>Context</th><th>Last received</th><th>Action</th></tr></thead>
+            <tbody id="endpoint-table"><tr><td colspan="9">No endpoints received.</td></tr></tbody>
           </table>
         </div>
         <div id="endpoint-detail" class="endpoint-detail hidden"></div>
@@ -139,6 +139,7 @@
       <section class="report-band">
         <div>
           <h2>Unified assessment report</h2>
+          <p>Report <strong id="report-status">Not generated</strong></p>
           <p id="report-preview">A report can be generated after at least one endpoint is analyzed.</p>
           <div class="report-options">
             <label><input id="include-evidence" type="checkbox" checked> Include technical evidence</label>
@@ -249,7 +250,7 @@
         <section data-panel="storage" class="hidden"><h3>Storage</h3><p>Assessment data is stored outside the installation directory with restricted access.</p></section>
         <section data-panel="network" class="hidden"><h3>Network</h3><p>CSA uses the interface and source subnet confirmed in each assessment.</p></section>
         <section data-panel="tls" class="hidden"><h3>TLS Certificate</h3><p>Generated assessment certificates are the current fallback. Collector identity validation is pinned and cannot be bypassed.</p></section>
-        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.1, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
+        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.1.1, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
         <section data-panel="distribution" class="hidden"><h3>Collector distribution</h3>
           <h4>Pilot readiness / Enroll trust</h4>
           <h4>Hindaja kinnitatud privaatne piloot — ADR 5682</h4>

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
 from analyzer import analyze_file
 from csa_console.audit import ConsoleAuditLog
-from csa_console.canonical import sha256_value
+from csa_console.canonical import path_lock, sha256_value
 from csa_console.models import EndpointAnalysis
 from csa_console.normalization import normalize_endpoint_package
 from csa_console.package import ValidatedPackage
@@ -17,6 +18,9 @@ from csa_console.serde import model_to_dict
 from csa_console.storage import AssessmentStorage
 from cve.exceptions import CveScanCancelled
 from cve.status import normalize_metadata
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ConsoleAnalysisPipeline:
@@ -41,113 +45,187 @@ class ConsoleAnalysisPipeline:
         submission_id = str(manifest["submissionId"])
         from csa_console.submission import SubmissionService
 
-        submission_service = SubmissionService(self.storage)
-        submission_service.update_processing_state(
-            assessment_id, submission_id, "NORMALIZING"
-        )
-        audit = ConsoleAuditLog(
-            self.storage.path(assessment_id, "audit", "audit.jsonl")
-        )
-        audit.append(
-            "evidence_normalization_started",
-            {"submissionId": submission_id, "packageDigest": package.package_digest},
-        )
-        normalized = normalize_endpoint_package(package)
-        normalized_data = model_to_dict(normalized)
-        normalized_path = self.storage.write_json(
-            assessment_id,
-            ("normalized", f"{submission_id}.json"),
-            normalized_data,
-        )
-        audit.append(
-            "evidence_normalized",
-            {
-                "submissionId": submission_id,
-                "normalizedDigest": sha256_value(normalized_data),
-            },
-        )
-        raw_path = self.storage.write_json(
-            assessment_id,
-            ("submissions", "accepted", f"{submission_id}.evidence.json"),
-            package.evidence,
-        )
-        audit.append("analysis_started", {"submissionId": submission_id})
-        submission_service.update_processing_state(
-            assessment_id, submission_id, "ANALYZING"
-        )
-        output_dir = self.storage.path(
-            assessment_id, "reports", "endpoints"
-        )
-        cve_metadata: dict = {}
-        findings, score, _inventory, report_path = analyze_file(
-            raw_path,
-            output_dir=output_dir,
-            skip_cve=skip_cve,
-            skip_enrichment=skip_enrichment,
-            validate_input=True,
-            privacy_mode="strict",
-            analysis_metadata=cve_metadata,
-        )
-        cve_metadata = normalize_metadata(cve_metadata, normalized_data.get("softwareCollection", {}).get("status", "NOT_EVALUATED"))
-        finding_values = [item.to_dict() for item in findings]
-        finding_values.sort(
-            key=lambda item: (
-                str(item["finding"]["rule_id"]),
-                str(item["finding"]["status"]),
+        with self._initial_analysis_lock(assessment_id, submission_id):
+            stage = "PREPARE_ANALYSIS"
+            try:
+                submission_service = SubmissionService(self.storage)
+                stage = "NORMALIZATION_STATE"
+                submission_service.update_processing_state(
+                    assessment_id, submission_id, "NORMALIZING"
+                )
+                stage = "NORMALIZATION_AUDIT"
+                audit = ConsoleAuditLog(
+                    self.storage.path(assessment_id, "audit", "audit.jsonl")
+                )
+                audit.append(
+                    "evidence_normalization_started",
+                    {"submissionId": submission_id, "packageDigest": package.package_digest},
+                )
+                stage = "NORMALIZE_EVIDENCE"
+                normalized = normalize_endpoint_package(package)
+                normalized_data = model_to_dict(normalized)
+                stage = "STORE_NORMALIZED"
+                self.storage.write_json(
+                    assessment_id,
+                    ("normalized", f"{submission_id}.json"),
+                    normalized_data,
+                )
+                audit.append(
+                    "evidence_normalized",
+                    {
+                        "submissionId": submission_id,
+                        "normalizedDigest": sha256_value(normalized_data),
+                    },
+                )
+                stage = "STORE_EVIDENCE"
+                raw_path = self.storage.write_json(
+                    assessment_id,
+                    ("submissions", "accepted", f"{submission_id}.evidence.json"),
+                    package.evidence,
+                )
+                stage = "ANALYSIS_STATE"
+                audit.append("analysis_started", {"submissionId": submission_id})
+                submission_service.update_processing_state(
+                    assessment_id, submission_id, "ANALYZING"
+                )
+                stage = "ANALYZE_EVIDENCE"
+                output_dir = self.storage.path(
+                    assessment_id, "reports", "endpoints"
+                )
+                cve_metadata: dict = {}
+                findings, score, _inventory, report_path = analyze_file(
+                    raw_path,
+                    output_dir=output_dir,
+                    skip_cve=skip_cve,
+                    skip_enrichment=skip_enrichment,
+                    validate_input=True,
+                    privacy_mode="strict",
+                    analysis_metadata=cve_metadata,
+                )
+                cve_metadata = normalize_metadata(cve_metadata, normalized_data.get("softwareCollection", {}).get("status", "NOT_EVALUATED"))
+                finding_values = [item.to_dict() for item in findings]
+                finding_values.sort(
+                    key=lambda item: (
+                        str(item["finding"]["rule_id"]),
+                        str(item["finding"]["status"]),
+                    )
+                )
+                analysis = EndpointAnalysis(
+                    assessment_id=assessment_id,
+                    session_id=str(manifest["sessionId"]),
+                    submission_id=submission_id,
+                    device_id=str(manifest["deviceId"]),
+                    score=score,
+                    coverage=normalized.collection_coverage,
+                    findings=finding_values,
+                    report_path=str(report_path),
+                    evidence_set_digest=sha256_value(
+                        {
+                            "normalized": normalized_data,
+                            "packageDigest": package.package_digest,
+                        }
+                    ),
+                    cve_analysis_status=str(
+                        cve_metadata.get("status", "NOT_PERFORMED")
+                    ),
+                    cve_summary=cve_metadata,
+                )
+                stage = "STORE_FINDINGS"
+                self.storage.write_json(
+                    assessment_id,
+                    ("findings", f"{submission_id}.json"),
+                    model_to_dict(analysis),
+                )
+                stage = "ANALYSIS_AUDIT"
+                _append_intelligence_audit(
+                    audit,
+                    submission_id,
+                    normalized_data,
+                    cve_metadata,
+                    finding_values,
+                )
+                audit.append(
+                    "analysis_completed",
+                    {
+                        "submissionId": submission_id,
+                        "findingCount": len(findings),
+                        "score": score,
+                        "evidenceSetDigest": analysis.evidence_set_digest,
+                    },
+                )
+                audit.append(
+                    "endpoint_report_generated",
+                    {
+                        "submissionId": submission_id,
+                        "reportDigest": sha256_value(report_path.read_text(encoding="utf-8")),
+                    },
+                )
+                stage = "COMPLETE_STATE"
+                submission_service.update_processing_state(
+                    assessment_id, submission_id, "COMPLETE"
+                )
+                return analysis
+            except Exception as error:
+                self.record_initial_failure(assessment_id, submission_id, stage, error)
+                raise
+
+    def _initial_analysis_lock(self, assessment_id: str, submission_id: str):
+        return path_lock(self.storage.path(assessment_id, "findings", f"{submission_id}.analysis-lock"))
+
+    def recover_accepted_analysis(self, assessment_id: str, submission_id: str) -> bool:
+        """Rebuild passive analysis from the authenticated, already accepted archive."""
+        from csa_console.submission import AcceptedEvidenceError, SubmissionService
+
+        lock = self._initial_analysis_lock(assessment_id, submission_id)
+        if not lock.acquire(blocking=False):
+            raise AcceptedEvidenceError("CSA-ANALYSIS-ALREADY-RUNNING")
+        try:
+            submissions = SubmissionService(self.storage)
+            entry = next((row for row in submissions.list_submissions(assessment_id)
+                          if row.get("submissionId") == submission_id), None)
+            if entry is None:
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-ENTRY")
+            finding = self.storage.path(assessment_id, "findings", f"{submission_id}.json")
+            if entry.get("processingState") == "COMPLETE" and finding.is_file():
+                return False
+            try:
+                package = submissions.load_accepted_package(assessment_id, submission_id)
+            except Exception as error:
+                self.record_initial_failure(assessment_id, submission_id, "VERIFY_ACCEPTED_EVIDENCE", error)
+                raise
+            ConsoleAuditLog(self.storage.path(assessment_id, "audit", "audit.jsonl")).append(
+                "accepted_analysis_recovery_started", {"submissionId": submission_id, "packageDigest": package.package_digest},
             )
-        )
-        analysis = EndpointAnalysis(
-            assessment_id=assessment_id,
-            session_id=str(manifest["sessionId"]),
-            submission_id=submission_id,
-            device_id=str(manifest["deviceId"]),
-            score=score,
-            coverage=normalized.collection_coverage,
-            findings=finding_values,
-            report_path=str(report_path),
-            evidence_set_digest=sha256_value(
-                {
-                    "normalized": normalized_data,
-                    "packageDigest": package.package_digest,
-                }
-            ),
-            cve_analysis_status=str(
-                cve_metadata.get("status", "NOT_PERFORMED")
-            ),
-            cve_summary=cve_metadata,
-        )
-        self.storage.write_json(
-            assessment_id,
-            ("findings", f"{submission_id}.json"),
-            model_to_dict(analysis),
-        )
-        _append_intelligence_audit(
-            audit,
-            submission_id,
-            normalized_data,
-            cve_metadata,
-            finding_values,
-        )
-        audit.append(
-            "analysis_completed",
-            {
-                "submissionId": submission_id,
-                "findingCount": len(findings),
-                "score": score,
-                "evidenceSetDigest": analysis.evidence_set_digest,
-            },
-        )
-        audit.append(
-            "endpoint_report_generated",
-            {
-                "submissionId": submission_id,
-                "reportDigest": sha256_value(report_path.read_text(encoding="utf-8")),
-            },
-        )
-        submission_service.update_processing_state(
-            assessment_id, submission_id, "COMPLETE"
-        )
-        return analysis
+            self.analyze(package)
+            from csa_console.reporting import ConsoleReportGenerator
+
+            try:
+                ConsoleReportGenerator(self.storage).generate_endpoint(assessment_id, submission_id)
+            except Exception as error:
+                self.record_initial_failure(assessment_id, submission_id, "ENDPOINT_REPORT", error)
+                raise
+            return True
+        finally:
+            lock.release()
+
+    def record_initial_failure(self, assessment_id: str, submission_id: str, stage: str, error: Exception) -> None:
+        """Persist the failed stage and safe exception fields without evidence or raw paths."""
+        from csa_console.submission import AcceptedEvidenceError, SubmissionService
+
+        diagnostic = {"code": "CSA-ENDPOINT-ANALYSIS-FAILED", "stage": stage, "errorType": type(error).__name__}
+        if isinstance(error, AcceptedEvidenceError):
+            diagnostic["code"] = str(error)
+        os_code = getattr(error, "winerror", None) or getattr(error, "errno", None)
+        if type(os_code) is int:
+            diagnostic["osCode"] = os_code
+        LOGGER.warning("%s stage=%s type=%s osCode=%s", diagnostic["code"], stage, diagnostic["errorType"], os_code)
+        try:
+            SubmissionService(self.storage).update_processing_state(assessment_id, submission_id, "ERROR", analysis_error=diagnostic)
+            ConsoleAuditLog(self.storage.path(assessment_id, "audit", "audit.jsonl")).append(
+                "endpoint_analysis_failed", {"submissionId": submission_id, **diagnostic},
+            )
+        except (OSError, ValueError):
+            LOGGER.warning("CSA-STATE-WRITE-FAILED stage=%s", stage)
 
     def load_analysis(
         self, assessment_id: str, submission_id: str
@@ -337,7 +415,7 @@ class ConsoleAnalysisPipeline:
                     }
                 )
             ),
-            analysis_engine_version="CSA-5.7.1",
+            analysis_engine_version="CSA-5.7.1.1",
             cve_analysis_status=str(
                 cve_metadata.get("status", "NOT_PERFORMED")
             ),

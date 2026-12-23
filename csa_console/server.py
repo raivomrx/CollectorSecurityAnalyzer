@@ -224,7 +224,7 @@ def _handler_factory(
     pilot_launch = PilotLaunchService(storage,assessment_id,session_id)
 
     class SubmissionHandler(BaseHTTPRequestHandler):
-        server_version = "CSA-Lab/5.7.1"
+        server_version = "CSA-Lab/5.7.1.1"
         protocol_version = "HTTP/1.1"
 
         def _pilot_cookie(self, name="__Host-CSA-Pilot"):
@@ -632,22 +632,28 @@ def _handler_factory(
             )
             analysis_state = "PENDING"
             if analyze_automatically:
+                analysis_stage = "INITIAL_ANALYSIS"
                 try:
                     pipeline.analyze(package)
+                    analysis_stage = "ENDPOINT_REPORT"
                     reporter.generate_endpoint(assessment_id, submission_id)
                     analysis_state = "COMPLETED"
-                except Exception:
-                    LOGGER.warning("CSA-ANALYSIS-ERROR correlation=%s stage=POST_ACCEPTANCE", self.correlation_id)
+                except Exception as error:
+                    LOGGER.warning("CSA-ANALYSIS-ERROR correlation=%s stage=%s type=%s osCode=%s", self.correlation_id,
+                                   analysis_stage, type(error).__name__, getattr(error, "winerror", None) or getattr(error, "errno", None))
                     analysis_state = "FAILED"
                     try:
-                        submission_service.update_processing_state(assessment_id, submission_id, "ERROR")
+                        if analysis_stage == "ENDPOINT_REPORT":
+                            pipeline.record_initial_failure(assessment_id, submission_id, analysis_stage, error)
+                        else:
+                            submission_service.update_processing_state(assessment_id, submission_id, "ERROR")
                     except (OSError, ValueError):
                         LOGGER.warning("CSA-STATE-WRITE-FAILED correlation=%s stage=POST_ACCEPTANCE", self.correlation_id)
                     try:
                         ConsoleAuditLog(storage.path(assessment_id, "audit", "audit.jsonl")).append("post_acceptance_analysis_failed", {
                             "correlationId": self.correlation_id, "submissionId": submission_id,
                             "httpStatus": 201, "stage": "EVIDENCE_ACCEPTED_ANALYSIS_FAILED", "eventClass": "ACCEPTED_ANALYSIS_FAILED",
-                            "code": "CSA-ANALYSIS-ERROR"})
+                            "code": "CSA-ANALYSIS-ERROR", "analysisStage": analysis_stage, "errorType": type(error).__name__})
                     except (OSError, ValueError):
                         LOGGER.warning("CSA-AUDIT-WRITE-FAILED correlation=%s stage=POST_ACCEPTANCE", self.correlation_id)
             response = model_to_dict(receipt)

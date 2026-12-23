@@ -18,6 +18,7 @@ import requests
 from csa_console.canonical import sha256_bytes
 from csa_console.customer_launch import commands
 from csa_console.integrity import verify_recorded_evidence
+from csa_console.submission import AcceptedEvidenceError
 from csa_lab.pilot_launch import PilotLaunchService
 from csa_lab.pilot_readiness import inspect_pilot
 from tests.test_assessor_pilot import AssessorPilotCase
@@ -139,6 +140,21 @@ class JoinJourneyTests(AssessorPilotCase):
         proof=verify_recorded_evidence(self.service.storage,self.state.assessment_id,
             [{"submissionId":row["submissionId"],"sessionId":self.session.session_id} for row in rows],rows)
         self.assertEqual(proof["signedReceiptIntegrity"],"VERIFIED")
+        # Recovery is authenticated by retained records after collection has closed.
+        for row in rows:
+            recovered = self.service.submissions.load_accepted_package(self.state.assessment_id, row["submissionId"])
+            self.assertEqual(recovered.package_digest, row["packageDigest"])
+        trust_path = self.service.storage.path(self.state.assessment_id, "submissions", "accepted",
+                                              rows[0]["submissionId"] + ".trust.json")
+        retained = trust_path.read_bytes()
+        try:
+            invalid = json.loads(retained)
+            invalid["requestedExecutionMode"] = "INVALID"
+            trust_path.write_text(json.dumps(invalid), encoding="utf-8")
+            with self.assertRaisesRegex(AcceptedEvidenceError, "CSA-ANALYSIS-ACCEPTED-TRUST"):
+                self.service.submissions.load_accepted_package(self.state.assessment_id, rows[0]["submissionId"])
+        finally:
+            trust_path.write_bytes(retained)
         self.assertEqual(proof["publisherAuthenticity"],"ASSESSOR_VERIFIED_PILOT")
 
     def test_unauthorized_wrong_source_expired_modified_and_revoked_delivery(self):

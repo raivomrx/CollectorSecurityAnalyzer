@@ -23,7 +23,7 @@ from cve.parser import parse_cve_items
 LOGGER = logging.getLogger(__name__)
 NVD_CVE_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 NVD_CPE_ENDPOINT = "https://services.nvd.nist.gov/rest/json/cpes/2.0"
-USER_AGENT = "CollectorSecurityAnalyzer/5.7.1"
+USER_AGENT = "CollectorSecurityAnalyzer/5.7.1.1"
 
 
 def _cacheable_page(endpoint, params, value):

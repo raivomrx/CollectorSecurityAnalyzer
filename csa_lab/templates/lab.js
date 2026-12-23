@@ -2,6 +2,7 @@
   "use strict";
   const csrf = document.querySelector('meta[name="csa-csrf"]').content;
   const state = { assessments: [], currentId: "", current: null, interfaces: [], timer: null, cveTimer: null, cveRunning: false };
+  let endpointRetryInProgress = false;
   let pilotHandoff = null;
   const $ = (id) => document.getElementById(id);
   const themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -30,7 +31,7 @@
     if (document.documentElement.dataset.themePreference === "system") applyTheme("system");
   });
 
-  async function request(path, options = {}) {
+  async function request(path, options = {}, timeoutMs = 15000) {
     const settings = { cache: "no-store", ...options };
     settings.headers = { ...(settings.headers || {}) };
     if (settings.method && settings.method !== "GET") {
@@ -41,14 +42,14 @@
       settings.body = JSON.stringify(settings.body);
     }
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     let response, data;
     try {
       response = await fetch(path, { ...settings, signal: controller.signal });
       data = await response.json();
     } catch (error) {
       throw new Error(error.name === "AbortError"
-        ? "CSA-LAB-TIMEOUT: Lab did not respond within 15 seconds. Check the Lab window and retry the status request. Collected evidence is retained."
+        ? `CSA-LAB-TIMEOUT: Lab did not respond within ${timeoutMs / 1000} seconds. Refresh the assessment to check the current status. Collected evidence is retained.`
         : "CSA-LAB-CONNECTION: Connection to the local Lab was lost. Reopen Collector Security Analyzer (CSA) to recover completed results and retry incomplete analysis.");
     } finally { window.clearTimeout(timeout); }
     if (!response.ok) throw new Error(data.message || data.error || "Assessment request failed");
@@ -87,7 +88,7 @@
       const name = document.createElement("strong");
       name.textContent = item.name;
       const status = document.createElement("span");
-      status.textContent = `${item.status}  |  ${item.uniqueEndpoints} / ${item.expectedEndpoints} endpoints`;
+      status.textContent = `${assessmentStatus(item.status)}  |  ${item.uniqueEndpoints} / ${item.expectedEndpoints} accepted`;
       const date = document.createElement("span");
       date.textContent = item.createdAt;
       button.append(name, status, date);
@@ -120,12 +121,15 @@
     syncCveProgress().catch(() => {});
   }
 
+  function assessmentStatus(status) {
+    return status === "COMPLETED" ? "Report generated" : status.replaceAll("_", " ");
+  }
+
   function renderAssessment() {
     const payload = state.current;
     const assessment = payload.assessment;
     const status = assessment.status;
-    const completeEndpoints = payload.endpoints.filter((item) => item.status === "COMPLETE");
-    const processingEndpoints = payload.endpoints.filter((item) => item.status !== "COMPLETE");
+    const assessedCount = payload.assessedEndpointCount;
     $("assessment-name").textContent = assessment.name;
     $("assessment-reference").textContent = assessment.organization || assessment.referenceNumber || "CSA assessment";
     const ready=payload.collectorReadiness;
@@ -138,9 +142,12 @@
     }
     $("distribution-status").textContent = ready ? `${ready.state}: ${ready.diagnosticCode || ""} ${ready.instruction}` : payload.distributionState;
     renderPilotLaunches(payload.pilotLaunches || []);
-    $("assessment-status").textContent = status.replaceAll("_", " ");
+    $("assessment-status").textContent = assessmentStatus(status);
     $("assessment-status").className = `status status-${status.toLowerCase()}`;
-    $("endpoint-count").textContent = `${payload.endpoints.length} / ${assessment.expectedEndpoints}`;
+    $("endpoint-count").textContent = `${payload.acceptedEndpointCount} / ${assessment.expectedEndpoints}`;
+    $("assessed-endpoint-count").textContent = `${payload.assessedEndpointCount} / ${assessment.expectedEndpoints}`;
+    $("failed-analysis-count").textContent = String(payload.failedAnalysisCount);
+    $("pending-analysis-count").textContent = String(payload.pendingAnalysisCount);
     $("submission-count").textContent = String(payload.acceptedSubmissionCount);
     $("audit-status").textContent = payload.audit.auditVerificationStatus || "FAILED";
     $("report-status").textContent = assessment.reportPath ? "Generated" : "Not generated";
@@ -162,17 +169,16 @@
       ? "Delete Draft"
       : "Delete Assessment";
     $("generate-report").disabled = !["READY_FOR_REPORT", "COMPLETED"].includes(status)
-      || completeEndpoints.length === 0;
-    $("run-cve-analysis").disabled = completeEndpoints.length === 0 || state.cveRunning;
+      || assessedCount === 0 || endpointRetryInProgress;
+    $("run-cve-analysis").disabled = assessedCount === 0 || state.cveRunning || endpointRetryInProgress;
     $("open-report").disabled = !assessment.reportPath;
     $("show-report").disabled = !assessment.reportPath;
     if (status === "COLLECTING") {
       $("report-preview").textContent = "Stop collection after endpoint analysis completes to enable the final report.";
-    } else if (!completeEndpoints.length && processingEndpoints.length) {
-      $("report-preview").textContent = "No completed endpoint analysis is available. Review endpoint processing status before generating a report.";
-    } else if (completeEndpoints.length) {
-      const cveStates = [...new Set(completeEndpoints.map((item) => item.cveAnalysisStatus))].join(", ");
-      $("report-preview").textContent = `Endpoints included: ${completeEndpoints.length}. CVE analysis: ${cveStates}. Processing or failed submissions excluded: ${processingEndpoints.length}. Rejected submissions excluded: ${payload.rejectedSubmissionCount}. Coverage gaps present: ${completeEndpoints.some((item) => item.capabilityGaps.length) ? "Yes" : "No"}.`;
+    } else if (!assessedCount && payload.acceptedSubmissionCount) {
+      $("report-preview").textContent = "Retry an endpoint analysis from its accepted evidence to enable reporting.";
+    } else if (assessedCount) {
+      $("report-preview").textContent = `Endpoints included ${assessedCount}. CVE analysis ${payload.assessedCveStatuses.join(", ")}. Failed analyses ${payload.failedAnalysisCount}. Awaiting analysis ${payload.pendingAnalysisCount}.`;
     } else {
       $("report-preview").textContent = "A report can be generated after at least one endpoint is analyzed.";
     }
@@ -186,14 +192,10 @@
   function renderEndpoints(endpoints) {
     const body = $("endpoint-table");
     body.replaceChildren();
-    const completed = endpoints.filter((item) => item.status === "COMPLETE").length;
-    $("endpoint-summary").textContent = endpoints.length
-      ? `${completed} completed analysis${completed === 1 ? "" : "es"}; ${endpoints.length - completed} processing or failed.`
-      : "No analyzed endpoints received.";
     if (!endpoints.length) {
       const row = document.createElement("tr");
       const cell = document.createElement("td");
-      cell.colSpan = 8;
+      cell.colSpan = 9;
       cell.textContent = "No endpoints received.";
       row.append(cell);
       body.append(row);
@@ -204,7 +206,7 @@
       row.dataset.index = String(index);
       const values = [
         item.deviceId,
-        item.status,
+        item.status === "ERROR" ? "Analysis failed" : item.status === "COMPLETE" ? "Assessed" : item.status,
         item.transport,
         item.coveragePercent === null ? "-" : `${item.coveragePercent}%`,
         item.findingCount === null ? "-" : String(item.findingCount),
@@ -217,9 +219,42 @@
         cell.textContent = value;
         row.append(cell);
       });
+      const action = document.createElement("td");
+      if (item.status !== "COMPLETE") {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry analysis";
+        retry.disabled = endpointRetryInProgress || state.cveRunning;
+        retry.addEventListener("click", (event) => {
+          event.stopPropagation();
+          retryEndpointAnalysis(item.submissionId);
+        });
+        action.append(retry);
+      }
+      row.append(action);
       row.addEventListener("click", () => showEndpoint(item));
       body.append(row);
     });
+  }
+
+  async function retryEndpointAnalysis(submissionId) {
+    if (endpointRetryInProgress || state.cveRunning) return;
+    const assessmentId = state.currentId;
+    endpointRetryInProgress = true;
+    renderAssessment();
+    try {
+      await request(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/retry-endpoint-analysis`,
+        { method: "POST", body: { submissionId } }, 90000);
+      showMessage("Endpoint analysis completed from the accepted evidence.");
+    } catch (error) {
+      showMessage(error.message, true);
+    } finally {
+      endpointRetryInProgress = false;
+      if (state.currentId === assessmentId) {
+        $("endpoint-detail").classList.add("hidden");
+        await openAssessment(assessmentId);
+      }
+    }
   }
 
   function showEndpoint(item) {
@@ -238,6 +273,8 @@
       "Local admin member": item.localAdministratorMember === null ? "UNKNOWN" : item.localAdministratorMember ? "YES" : "NO",
       "Coverage": `${item.coveragePercent}%`,
       "Receipt": item.receiptStatus,
+      ...(item.analysisError?.code ? { "Analysis error": [item.analysisError.code, item.analysisError.stage,
+        item.analysisError.errorType, item.analysisError.osCode].filter(Boolean).join(" · ") } : {}),
       "Evidence digest": item.evidenceDigest,
       "Capability gaps": String(item.capabilityGaps.length),
       "CVE analysis": item.cveAnalysisStatus,
@@ -628,8 +665,11 @@
     const wait = progress.waitSeconds > 0 ? `Wait ${Math.ceil(progress.waitSeconds)}s` : "";
     const retry = progress.retryAttempt > 1 ? `Attempt ${progress.retryAttempt}` : "";
     $("cve-progress-details").textContent = [endpoint, products, current, cves, currentCve, provider, elapsed, wait, retry].filter(Boolean).join(" | ");
-    const completed = state.current?.endpoints?.filter((item) => item.status === "COMPLETE").length || 0;
-    $("run-cve-analysis").disabled = running || completed === 0;
+    const completed = state.current?.assessedEndpointCount || 0;
+    $("run-cve-analysis").disabled = running || completed === 0 || endpointRetryInProgress;
+    $("endpoint-table").querySelectorAll("button").forEach((button) => {
+      button.disabled = running || endpointRetryInProgress;
+    });
     $("cancel-cve-analysis").classList.toggle("hidden", !running);
     $("cancel-cve-analysis").disabled = progress.state === "CANCELLING";
   }
@@ -675,9 +715,7 @@
   }
 
   async function generateReport(allowWithoutCve = false) {
-    const incomplete = state.current?.endpoints?.some(
-      (item) => item.status === "COMPLETE" && item.cveAnalysisStatus !== "COMPLETE",
-    );
+    const incomplete = state.current?.assessedCveStatuses.some((status) => status !== "COMPLETE");
     if (incomplete && !allowWithoutCve) {
       $("cve-report-dialog").showModal();
       return;

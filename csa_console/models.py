@@ -296,7 +296,7 @@ class EndpointAnalysis:
     findings: list[dict[str, Any]]
     report_path: str | None
     evidence_set_digest: str
-    analysis_engine_version: str = "CSA-5.7.1"
+    analysis_engine_version: str = "CSA-5.7.1.1"
     cve_analysis_status: str = "NOT_PERFORMED"
     cve_summary: dict[str, Any] = field(default_factory=dict)
 
@@ -337,6 +337,8 @@ class FleetAnalysis:
     fleet_findings: list[FleetFinding]
     coverage_by_domain: dict[str, float]
     evidence_set_digest: str
+    accepted_endpoint_count: int = 0
+    analysis_failed_count: int = 0
 
 
 def dataclass_dict(value: Any) -> dict[str, Any]:

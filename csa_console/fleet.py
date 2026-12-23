@@ -19,6 +19,21 @@ SEVERITY_WEIGHT = {
 }
 
 
+def submission_progress(latest, analyses, index) -> dict[str, int]:
+    """Count accepted submissions and assessment results in their own units."""
+    completed = {row["submissionId"] for row in analyses}
+    accepted = {row["submissionId"]: row for row in index if row.get("submissionId")}
+    devices = {row["deviceId"] for row in accepted.values() if row.get("deviceId")}
+    failed = {key for key, row in accepted.items() if row.get("processingState") == "ERROR"}
+    return {
+        "acceptedSubmissionCount": len(accepted),
+        "acceptedEndpointCount": len(devices),
+        "assessedEndpointCount": len(latest),
+        "failedAnalysisCount": len(failed),
+        "pendingAnalysisCount": len(accepted.keys() - completed - failed),
+    }
+
+
 class FleetAnalyzer:
     """Aggregate endpoint analyses without multiplying systemic risk."""
 
@@ -154,13 +169,13 @@ class FleetAnalyzer:
                 )
             ]
         )
+        progress = submission_progress(endpoint_data, all_endpoint_data, index_items)
         result = FleetAnalysis(
             assessment_id=assessment_id,
             endpoint_count=endpoint_count,
-            submission_count=len(all_endpoint_data),
-            duplicate_endpoint_submission_count=max(
-                0, len(all_endpoint_data) - endpoint_count
-            ),
+            submission_count=progress["acceptedSubmissionCount"],
+            accepted_endpoint_count=progress["acceptedEndpointCount"],
+            duplicate_endpoint_submission_count=progress["acceptedSubmissionCount"] - progress["acceptedEndpointCount"],
             rejected_submission_count=len(
                 list(
                     self.storage.path(
@@ -168,9 +183,8 @@ class FleetAnalyzer:
                     ).glob("*.json")
                 )
             ),
-            analysis_pending_count=max(
-                0, len(index_items) - len(all_endpoint_data)
-            ),
+            analysis_pending_count=progress["pendingAnalysisCount"],
+            analysis_failed_count=progress["failedAnalysisCount"],
             average_coverage_percent=(
                 round(sum(coverage_values) / len(coverage_values), 1)
                 if coverage_values
@@ -195,27 +209,28 @@ class FleetAnalyzer:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Return one latest analysis per device plus submission metadata."""
 
+        index_path = self.storage.path(
+            assessment_id, "submissions", "index.json"
+        )
+        index_exists = index_path.exists()
+        index_items = (
+            self.storage.read_json(
+                assessment_id, "submissions", "index.json"
+            ).get("items", [])
+            if index_exists
+            else []
+        )
+        index_items = [item for item in index_items if isinstance(item, dict)]
+        metadata = {str(item.get("submissionId")): item for item in index_items}
         findings_dir = self.storage.path(assessment_id, "findings")
         all_endpoint_data = [
             self.storage.read_json(assessment_id, "findings", path.name)
             for path in sorted(findings_dir.glob("*.json"), key=lambda item: item.name)
             if path.name != "fleet.json"
+            and (not index_exists or path.stem in metadata)
+            and metadata.get(path.stem, {}).get("processingState") in {None, "COMPLETE"}
         ]
-        index_path = self.storage.path(
-            assessment_id, "submissions", "index.json"
-        )
-        index_items = (
-            self.storage.read_json(
-                assessment_id, "submissions", "index.json"
-            ).get("items", [])
-            if index_path.exists()
-            else []
-        )
-        received_at = {
-            str(item.get("submissionId")): str(item.get("receivedAt", ""))
-            for item in index_items
-            if isinstance(item, dict)
-        }
+        received_at = {key: str(item.get("receivedAt", "")) for key, item in metadata.items()}
         latest_by_device: dict[str, dict[str, Any]] = {}
         for item in all_endpoint_data:
             device_id = str(item["deviceId"])
@@ -233,9 +248,7 @@ class FleetAnalyzer:
         endpoint_data = [
             latest_by_device[key] for key in sorted(latest_by_device)
         ]
-        return endpoint_data, all_endpoint_data, [
-            item for item in index_items if isinstance(item, dict)
-        ]
+        return endpoint_data, all_endpoint_data, index_items
 
 
 def _risk_rating(score: float) -> str:
