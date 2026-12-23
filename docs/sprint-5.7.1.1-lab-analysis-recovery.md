@@ -25,4 +25,20 @@ The real LAB-TEST recovery was run locally against the closed session. Both orig
 
 The regression rejects a modified archive and an invalid receipt through the local API, verifies CSRF enforcement and checks idempotent retry. Separate tests check the encrypted offline format, pilot provenance after a session closes, and distinct remediation anchors for identical action text.
 
+The standard-user Edge test clicked **Retry analysis** and observed the Lab change from one assessed endpoint and one failure to two assessed endpoints and zero failures. The same test ran against the verified portable Lab and served a new two-endpoint HTML report using the original synthetic packages.
+
+All seven workflows passed for the installer source commit. The hosted Windows Python suites ran 756 tests with zero failures or skips. Linux reported 756 cases with 77 platform skips and zero failures. Windows PowerShell 5.1 Pester passed all 121 tests with zero failures or skips. [Windows Collector and Pester](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355711) · [Linux and report validation](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355947)
+
+```powershell
+python -W error::ResourceWarning -m unittest tests.test_sprint5711_recovery -v
+python -W error::ResourceWarning -m unittest discover -s tests -v
+powershell.exe -NoProfile -File scripts/Invoke-CollectorTests.ps1 -Path tests/powershell -ResultPath test-artifacts/sprint5711/pester.xml
+```
+
+## Installer
+
+The 5.7.1.1 installer was built from `9210ce439795f71eb6235bdac5b3a327bc61f51e` on 23 December 2026 at 12:55:18 Europe/Tallinn. The archive digest, included provenance and SHA-256 file matched the downloaded installer. The clean hosted Windows install check passed. The Authenticode status is `NotSigned`. [GitHub Actions build](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355904) · [Verified installer ZIP](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355904/artifacts/17654548658)
+
+The SHA-256 of `CSA-Lab-Setup.exe` is `4f32a48e5b50dd26b40f98350eaa3308767ddd4d3327ea595c22ddc129b69692`.
+
 The public release remains **HOLD** pending the existing architecture and customer acceptance decisions.
