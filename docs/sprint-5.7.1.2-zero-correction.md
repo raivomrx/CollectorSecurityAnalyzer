@@ -44,6 +44,10 @@ The original comparison included three failed lookups absent from the frozen sou
 
 All 185 confirmed IDs have customer report links. The 106 open installations are in the worklist. The three KEV IDs `CVE-2023-38180`, `CVE-2023-44487` and `CVE-2026-111497` remain in the P1 software plan. The 57 software actions have distinct anchors. The coverage goal remains open.
 
+### Both retained inventories
+
+An additional isolated run read both accepted packages using the same fixed sources. The second inventory had 17 installations, 16 eligible, one fully assessed and 59 confirmed CVEs. Six products lacked an archived provider response. The combined result was 244 unique confirmed CVEs and 11 of 128 eligible installations fully assessed. The cold and warm runs both retained all three P1 KEV links and 60 distinct software actions. These counts describe the two stored packages and use a separate denominator from the first-device comparison.
+
 ## Separate current public-source check
 
 Three synthetic Windows registrations reproduced the target product versions with an isolated cache and the current Node.js Security WG snapshot, revision `451e6e32d136e7e3871179ba62bb38c9a28771c4`. Two public requests prepared the snapshot before timing. The cold run took 2.81 s with five NVD and 17 CVE Program requests. The warm run took 0.27 s with zero external requests. Both gave the same 66 unique confirmed CVEs and one fully assessed installation. These figures apply only to the three-product test.

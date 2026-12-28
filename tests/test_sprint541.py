@@ -294,8 +294,11 @@ class Sprint541Tests(unittest.TestCase):
             unknown_products_path=self.root / "unknown.json",
         )
         client = FamilyClient(NvdCache(self.root / "fleet.sqlite3"))
-        summary = CveService(client=client, resolver=CpeResolver(client=client)).scan_inventory(inventory)
+        summary = CveService(client=client, resolver=CpeResolver(client=client)).scan_inventory(
+            inventory, raw_data={"OS": "Microsoft Windows 11"}
+        )
         self.assertEqual(summary.evaluated_products, 86)
+        self.assertTrue(all("cpeName" in query for query in client.cve_queries))
         self.assertEqual(len(client.queries), 86)
         self.assertEqual(len(client.cve_queries), 86)
         self.assertLess(len(client.queries) + len(client.cve_queries), 275)
