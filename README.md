@@ -2,26 +2,32 @@
 
 ## Download Collector Security Analyzer (CSA) for Windows
 
-### Latest verified pilot installer, version 5.7.1.1
+### Latest verified pilot installer, version 5.7.1.2
 
-**[Download the Windows 5.7.1.1 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355904/artifacts/17654548658)**
+**[Download the Windows 5.7.1.2 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52264572954/artifacts/18037976619)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355904),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52264572954),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open an existing assessment and select **Retry analysis** to recover a failed
-   endpoint from accepted evidence. Create a **new assessment** for fresh collection with the updated Collector.
+   endpoint from accepted evidence. For visible Windows computer names, create a
+   **new assessment** and collect with the updated Collector. Older pseudonyms
+   receive stable endpoint labels.
+
+The [5.7.1.2 acceptance notes](docs/sprint-5.7.1.2-cve-status.md) describe
+the two CVE status results, the unresolved installation worklist and the
+frozen LAB-TEST comparison.
 
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Installer **5.7.1.1** was built on **2026-12-23 at 12:55:18 Europe/Tallinn**.
-It uses [source commit 9210ce4](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/9210ce439795f71eb6235bdac5b3a327bc61f51e).
+Installer **5.7.1.2** was built on **2026-12-28 at 11:19:30 Europe/Tallinn**.
+It uses [source commit 2254966](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/225496699d536cf9abde2d169e81830307322d2a).
 The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-4f32a48e5b50dd26b40f98350eaa3308767ddd4d3327ea595c22ddc129b69692
+257b051ca195f1edd00cf9f3e21bacb9df3283d0b9506368648a92483565e72c
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -41,6 +47,9 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [5.7.1.1 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/51314355904/artifacts/17654548658)
+is available while its Actions artifact is retained.
 
 The [5.7.1.1 LAB-TEST recovery notes](docs/sprint-5.7.1.1-lab-analysis-recovery.md)
 record the two-device recovery and the dashboard and report corrections.
