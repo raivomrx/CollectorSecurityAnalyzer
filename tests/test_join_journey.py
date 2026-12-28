@@ -98,6 +98,7 @@ class JoinJourneyTests(AssessorPilotCase):
             for text in ("TRUST_ENROLLMENT_PENDING","Release HOLD","TRUST_NOT_ESTABLISHED","SETUP_REQUIRED","Publisher enrollment",code):
                 self.assertNotIn(text,page.text)
             env={**os.environ};env.pop("PSModulePath",None)
+            env["COMPUTERNAME"]="CSA-TEST-PC"
             if not quick:
                 response=client.get(self.url+"pilot-download",verify=self.session.tls_certificate_path,timeout=15)
                 self.assertEqual(response.status_code,200,response.text[:100])
@@ -124,6 +125,11 @@ class JoinJourneyTests(AssessorPilotCase):
         documents=[self.service.storage.read_json(self.state.assessment_id,"submissions","accepted",row["submissionId"]+".evidence.json") for row in rows]
         for key in ("software","security","services","collectorVersion"):
             self.assertEqual(documents[0][key],documents[1][key])
+        for document, row in zip(documents, rows):
+            self.assertEqual(document["device"]["computerName"], "CSA-TEST-PC")
+            self.assertEqual(row["computerName"], document["device"]["computerName"])
+            self.assertNotEqual(document["device"]["hostname"], document["device"]["computerName"])
+        self.assertEqual(rows[0]["deviceId"],rows[1]["deviceId"])
         receipts=[self.service.storage.read_json(self.state.assessment_id,"submissions","accepted",row["submissionId"]+".trust.json") for row in rows]
         self.assertEqual({row["requestedExecutionMode"] for row in receipts},{"EXE","QUICK_RUN_PROCESS_BYPASS"})
         self.service.stop_collection(self.state.assessment_id)

@@ -3,6 +3,9 @@
 import re
 from collections import Counter
 
+from software.identity import installation_key
+from software.version import python_registration
+
 
 _COMPONENT = re.compile(
     r"core interpreter|standard library|documentation|development libraries|python launcher|"
@@ -14,6 +17,26 @@ _COMPONENT = re.compile(
 
 def classify_components(products):
     """Keep distinct installed components. Verify packaging through the catalog."""
+    python_groups = {}
+    for product in products:
+        role = python_registration(product)
+        if role and product.install_date and product.scope in {"MACHINE", "USER"}:
+            key = (product.source, product.scope, product.architecture, product.version, product.install_date)
+            python_groups.setdefault(key, []).append((role, product))
+    for registrations in python_groups.values():
+        parents = [item for role, item in registrations if role.casefold() == "core interpreter"]
+        if len(parents) != 1 or len({role.casefold() for role, _ in registrations}) != len(registrations):
+            continue
+        parent = parents[0]
+        for role, product in registrations:
+            if role.casefold() in {"tcl/tk support", "pip bootstrap", "core interpreter"}:
+                continue
+            product.component_scope = {
+                "classification": "PACKAGING_ARTIFACT", "role": role,
+                "relation": "CPYTHON_MSI_RELEASE_SET", "parentInstallationKey": installation_key(parent),
+                "evidenceSource": "https://docs.python.org/3.14/using/windows.html",
+                "inheritsApplicability": False,
+            }
     groups = {}
     for product in products:
         package = product.normalization_trace.get("packageIdentity")
@@ -49,7 +72,7 @@ def classify_components(products):
                     "evidenceSource": reference,
                     "inheritsApplicability": False,
                 }
-        elif _COMPONENT.search(product.product):
+        elif not product.component_scope and _COMPONENT.search(product.product):
             product.component_scope = {
                 "classification": "UNRESOLVED_COMPONENT",
                 "relation": "PARENT_SCOPE_NOT_ESTABLISHED",

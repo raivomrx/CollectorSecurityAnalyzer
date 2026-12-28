@@ -36,9 +36,10 @@ class DeterministicProvider:
         query = params.get('cpeName') or params.get('virtualMatchString', '')
         if ':google:chrome:' not in query:
             return []
-        return [{'cve': {'id': 'CVE-2099-99999', 'configurations': [{'nodes': [{'cpeMatch': [{
-            'criteria': 'cpe:2.3:a:google:chrome:120.0.0.1:*:*:*:*:*:*:*', 'vulnerable': True,
-        }]}]}]}}]
+        # A complete family lookup, rather than one isolated exclusion.
+        return [{'cve': {'id': f'CVE-2099-{99990 + patch}', 'configurations': [{'nodes': [{'cpeMatch': [{
+            'criteria': f'cpe:2.3:a:google:chrome:120.0.0.{patch}:*:*:*:*:*:*:*', 'vulnerable': True,
+        }]}]}]}} for patch in (1, 2)]
 
 
 def cve_context(unknown=False, collection='SUCCESS'):

@@ -1,5 +1,6 @@
 {
   "includeHostname": false,
+  "includeComputerName": true,
   "hashUsername": true,
   "hashTenantId": true,
   "includeIpAddresses": false,

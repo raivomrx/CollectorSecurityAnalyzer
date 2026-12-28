@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from csa_console.audit import ConsoleAuditLog
 from csa_console.canonical import canonical_bytes, canonical_json, path_lock, sha256_bytes
 from csa_console.enums import SubmissionState
+from csa_console.endpoint_names import short_computer_name
 from csa_console.identifiers import random_id, utc_text
 from csa_console.models import SubmissionReceipt
 from csa_console.package import (
@@ -383,6 +384,7 @@ class OfflineImportService:
                     "sessionId": session_id,
                     "submissionId": submission_id,
                     "deviceId": package.manifest["deviceId"],
+                    "computerName": short_computer_name(package.evidence.get("device", {})),
                     "packageDigest": package.package_digest,
                     "transportDigest": sha256_bytes(archive_bytes),
                     "state": "EVIDENCE_ACCEPTED",

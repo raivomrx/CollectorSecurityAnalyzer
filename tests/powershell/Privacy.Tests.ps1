@@ -19,6 +19,11 @@ Describe 'Profile privacy fail-closed boundaries' {
         $other=@{assessmentId='CSA-SYNTHETIC-B';key=$context.key}
         Get-CSAPrivacyDeviceId 'SYNTHETIC-HOST' $other | Should -Not -Be $first
         Get-CSAPrivacyDeviceId 'SYNTHETIC-OTHER' $context | Should -Not -Be $first
+        $machine = '11111111-2222-3333-4444-555555555555'
+        $firstId = Get-CSAPrivacyDeviceId 'SYNTHETIC-HOST' $context $machine
+        Get-CSAPrivacyDeviceId 'RENAMED' $context $machine | Should -Be $firstId
+        Get-CSAPrivacyDeviceId 'SYNTHETIC-HOST' $context '22222222-3333-4444-5555-666666666666' | Should -Not -Be $firstId
+        $firstId | Should -Not -Match $machine
     }
     It 'does not mutate the input document or export its context key' {
         $source=@{device=@{hostname='SYNTHETIC-HOST'};metadata=@{}}

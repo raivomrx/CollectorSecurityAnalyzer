@@ -85,7 +85,7 @@ def _from_mapping(
             ),
         ),
         architecture=item.get("architecture", item.get("Architecture")),
-        install_date=item.get("install_date", item.get("InstallDate")),
+        install_date=item.get("installDate", item.get("install_date", item.get("InstallDate"))),
         install_location=item.get("installLocation", item.get("InstallLocation")),
         scope=str(item.get("scope", item.get("Scope", "UNKNOWN"))),
         source=str(item.get("source", item.get("Source", "UNKNOWN"))),

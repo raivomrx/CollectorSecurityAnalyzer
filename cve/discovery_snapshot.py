@@ -18,7 +18,7 @@ SOURCE_FILES = {
     "CVE_LIST_CNA": "cve-list.json.gz", "NODEJS_VENDOR": "node-core.json.gz",
     "MSRC": "msrc.json.gz", "OSV": "osv-nuget.json.gz", "GITHUB_ADVISORY": "github-advisory.json.gz",
     "ENISA_EUVD": "enisa-euvd.json.gz", "DELL_DSA": "dell-dsa.json.gz",
-    "NVIDIA_BULLETINS": "nvidia-bulletins.json.gz", "CVEDETAILS": "cvedetails.json.gz",
+    "NVIDIA_BULLETINS": "nvidia-bulletins.json.gz",
 }
 
 

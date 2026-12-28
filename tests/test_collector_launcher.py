@@ -102,6 +102,7 @@ $ErrorActionPreference = 'Stop'
 $document = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('''+"'"+encoded+"'"+''')) | ConvertFrom-Json
 $document.collectorBuildDigest = $CollectorBuildDigest
 $document.collectorBuildCommit = $CollectorBuildCommit
+$document.device | Add-Member -NotePropertyName computerName -NotePropertyValue $env:COMPUTERNAME -Force
 Import-Module (Join-Path $PSScriptRoot 'modules/Privacy.psm1') -Force
 $privacyPolicy = Get-Content -LiteralPath $PrivacyPolicyPath -Raw -Encoding UTF8 | ConvertFrom-Json
 '''

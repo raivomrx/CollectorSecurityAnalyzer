@@ -9,7 +9,7 @@ from software.dotnet_releases import SDK_TITLE
 from software.ecosystem import CATALOG, VERSION_SCHEMES, exact_package_url
 from software.models import SoftwareProduct
 from software.package_identity import DOTNET_TITLE
-from software.version import VersionEvidence, installed_version_evidence
+from software.version import VersionEvidence, installed_version_evidence, python_registration
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +115,7 @@ def discovery_identity(software: SoftwareProduct, operating_system: str | None) 
         family = "nodejs"
     elif vendor in {"wazuh", "wazuh, inc.", "wazuh inc."} and name == "wazuh agent":
         family = "wazuh-agent"
-    elif vendor == "python software foundation" and re.fullmatch(
-        r"python 3\.\d{1,2}\.\d{1,2}(?:(?:a|b|rc)\d{1,2})?(?: \((?:32-bit|64-bit|arm64)\))?",
-        name,
-    ):
+    elif vendor == "python software foundation" and python_registration(software) in {"Core Interpreter", "Distribution"}:
         family = "cpython"
     if not family:
         family = registration_family(vendor, name, software.version)

@@ -35,6 +35,7 @@ from csa_console.collector_package import (
 )
 from csa_console.enums import SessionStatus
 from csa_console.fleet import FleetAnalyzer, submission_progress
+from csa_console.endpoint_names import endpoint_labels, short_computer_name
 from csa_console.identifiers import utc_text
 from csa_console.offline import OfflineImportService
 from csa_console.portal import (
@@ -109,7 +110,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.1.1", "processId": os.getpid()},
+            {"version": "5.7.1.2", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -119,7 +120,7 @@ class LabApplicationService:
         return NvdSecretStore(self.storage.root.parent).status()
 
     def intelligence_status(self) -> dict:
-        return self.intelligence.status(authorized_directory=os.environ.get("CSA_CVEDETAILS_SNAPSHOT_DIR"))
+        return self.intelligence.status()
 
     def configure_intelligence(self, action, interval=None) -> dict:
         if action == "refresh":
@@ -706,6 +707,7 @@ class LabApplicationService:
             if isinstance(item, dict)
         }
         result: list[EndpointDashboardItem] = []
+        names = {}
         analyzed_submissions: set[str] = set()
         for endpoint in latest:
             submission_id = str(endpoint["submissionId"])
@@ -722,6 +724,7 @@ class LabApplicationService:
                 else {}
             )
             privilege = evidence.get("privilegeContext", {})
+            names[endpoint["deviceId"]] = short_computer_name(evidence.get("identity", evidence.get("device", {})))
             severity_counts: dict[str, int] = {}
             for finding in endpoint.get("findings", []):
                 value = finding.get("finding", {})
@@ -777,6 +780,9 @@ class LabApplicationService:
                         evidence.get("softwareCollection", {}).get("status", "NOT_EVALUATED"), endpoint.get("cveAnalysisStatus", "NOT_PERFORMED")),
                 )
             )
+        labels = endpoint_labels(index, names)
+        for item in result:
+            item.display_name = labels[item.device_id]
         if not include_pending:
             return result
         pending_states = {
@@ -796,6 +802,7 @@ class LabApplicationService:
             result.append(
                 EndpointDashboardItem(
                     device_id=str(item.get("deviceId", "UNKNOWN")),
+                    display_name=labels.get(item.get("deviceId"), "Endpoint"),
                     submission_id=submission_id,
                     status=pending_states.get(
                         processing, EndpointUiStatus.RECEIVED
@@ -1387,7 +1394,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.1.1",
+            "applicationVersion": "5.7.1.2",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,

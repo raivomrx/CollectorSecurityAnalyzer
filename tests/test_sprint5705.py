@@ -15,7 +15,7 @@ from cve.discovery_identity import discovery_identity
 from cve.discovery_snapshot import SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot, utc_date
 from cve.models import ApplicabilityStatus as Status
 from cve.service import CveService
-from cve.vendor_advisory_import import cvedetails_records, euvd_records
+from cve.vendor_advisory_import import euvd_records
 from software.dotnet_releases import windows_fixed_release
 from software.inventory import build_inventory
 
@@ -71,40 +71,22 @@ class VendorDiscoveryTests(unittest.TestCase):
                          (Status.POSSIBLY_AFFECTED, "ADVISORY_CONDITIONS_UNRESOLVED"))
         self.assertIsNone(advisory_outcome(identity, {**advisory, "targets": advisory["targets"][:1]}))
 
-    def test_optional_export_enforces_bounds_and_retains_platform_prerequisites(self):
-        export_record = {"id": "CVE-2099-1234", "configurations": [{"nodes": [{"operator": "OR", "cpeMatch": [
-            {"vulnerable": True, "criteria": "cpe:2.3:a:microsoft:visual_studio_code:*:*:*:*:*:windows:*:*",
-             "versionStartIncluding": "1.8.0", "versionEndExcluding": "1.9.0"},
-        ]}]}]}
-        (_, advisory), = cvedetails_records({"vulnerabilities": [{"cve": export_record}]})
+    def test_retired_source_is_ignored_even_with_an_old_local_snapshot(self):
+        from unittest.mock import patch
+        from cve.intelligence_refresh import IntelligenceRefresh
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            snapshot = {"schema": 1, "provider": "CVEDETAILS", "revision": "a" * 40, "archiveSha256": "b" * 64,
-                        "products": {"vscode": [advisory]}, "snapshotAt": "2026-12-16T08:00:00Z"}
-            now = utc_date(snapshot["snapshotAt"])
-
-            def lookup(version):
-                inventory = build_inventory([_registration("Microsoft Visual Studio Code", "Microsoft Corporation", version)],
+            (root / "cvedetails.json.gz").write_bytes(b"obsolete")
+            with patch.dict("os.environ", {"CSA_CVEDETAILS_SNAPSHOT_DIR": folder}):
+                discovery = ProductDiscovery(root)
+                self.assertNotIn("CVEDETAILS", SOURCE_FILES)
+                self.assertNotIn("CVEDETAILS", discovery.revisions)
+                inventory = build_inventory([_registration("Microsoft Visual Studio Code", "Microsoft Corporation", "1.8.1")],
                                             root / "unmapped.log")
-                service = CveService(client=object(), resolver=_NoCpe(), discovery=ProductDiscovery(root, now=now))
-                return service.scan_inventory(inventory, {"OS": "Windows 11"})
-
-            missing = lookup("1.8.1").product_evaluations[0].discovery_trace["productDiscovery"]["lookups"]
-            self.assertTrue(any(row["provider"] == "CVEDETAILS" and row.get("reason") == "AUTHORIZED_SNAPSHOT_UNAVAILABLE"
-                                for row in missing))
-            path = root / SOURCE_FILES["CVEDETAILS"]
-            path.write_bytes(gzip.compress(json.dumps(snapshot).encode()))
-            hit, = lookup("1.8.1").assessments
-            self.assertEqual(hit.applicability, Status.AFFECTED)
-            self.assertEqual(lookup("1.9.0").assessments, [])
-            node = export_record["configurations"][0]["nodes"][0]
-            node["operator"] = "AND"
-            node["cpeMatch"].append({"vulnerable": False, "criteria": "cpe:2.3:o:microsoft:windows_11:*:*:*:*:*:*:*:*"})
-            (_, conditional), = cvedetails_records({"vulnerabilities": [{"cve": export_record}]})
-            snapshot["products"]["vscode"] = [conditional]
-            path.write_bytes(gzip.compress(json.dumps(snapshot).encode()))
-            hit, = lookup("1.8.1").assessments
-            self.assertEqual(hit.applicability, Status.POSSIBLY_AFFECTED)
+                result = CveService(client=object(), resolver=_NoCpe(), discovery=discovery).scan_inventory(
+                    inventory, {"OS": "Windows 11"})
+                self.assertNotIn("CVEDETAILS", str(result.product_evaluations[0].discovery_trace))
+                self.assertNotIn("CVEDETAILS", str(IntelligenceRefresh(root).status()))
 
 
 class ReportPolicyTests(unittest.TestCase):

@@ -100,6 +100,19 @@ $tail=$source.Substring($source.IndexOf('$resolvedOutput ='))
         self.assertEqual(identity,settings['EXECUTION_TOKEN_ADMIN_MEMBERSHIP']['effectiveValue']['subjectSid'])
         self.assertEqual(settings['EXECUTION_TOKEN_ADMIN_MEMBERSHIP']['effectiveValue']['administratorSid'],'S-1-5-32-544')
 
+    def test_only_the_short_computer_name_is_visible_in_the_default_profile(self):
+        source = privacy_document()
+        source["device"].update(computerName="DEMO-PC", hostname="DEMO-PC", fqdn="DEMO-PC.lab.example")
+        result, diagnostics = self.serialize(source=source)
+        self.assertEqual(result["device"]["computerName"], "DEMO-PC")
+        self.assertNotIn("DEMO-PC", json.dumps({**result, "device": {
+            key: value for key, value in result["device"].items() if key != "computerName"
+        }}) + diagnostics)
+        self.assertNotIn("lab.example", json.dumps(result))
+        policy = json.loads((ROOT/'collector/windows/profiles/privacy-default.json').read_text())
+        policy["includeComputerName"] = False
+        self.assertNotIn("DEMO-PC", json.dumps(self.serialize(source=source, policy=policy)[0]))
+
     def test_inherited_domain_administrator_membership_survives_profile_enforcement(self):
         from tests.test_effective_admin_membership import membership_settings, evaluate
         source=privacy_document()

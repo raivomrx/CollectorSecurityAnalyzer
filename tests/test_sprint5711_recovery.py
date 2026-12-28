@@ -50,7 +50,9 @@ class AnalysisRecoveryTests(Sprint5TestCase):
             nonce = requests.post(origin + "/api/v1/nonce", json={"submissionId": submission},
                                   headers=authorization, verify=certificate, timeout=10)
             nonce.raise_for_status()
-            package = self.package(submission, nonce.json()["nonce"])
+            evidence = self.evidence()
+            evidence["device"]["computerName"] = "LAB-EXE" if submission == "SUB-FIRST" else "HOME-QUICK"
+            package = self.package(submission, nonce.json()["nonce"], evidence=evidence)
             with patch.object(SubmissionService, "update_processing_state", fail_before_normalization):
                 result = requests.post(
                     origin + "/api/v1/submissions/" + submission, data=package.read_bytes(),
@@ -103,6 +105,8 @@ class AnalysisRecoveryTests(Sprint5TestCase):
         self.assertEqual((before["acceptedEndpointCount"], before["assessedEndpointCount"],
                           before["failedAnalysisCount"], before["pendingAnalysisCount"]), (2, 1, 1, 0))
         failed = next(row for row in before["endpoints"] if row["submissionId"] == "SUB-SECOND")
+        self.assertEqual({row["displayName"] for row in before["endpoints"]}, {"LAB-EXE", "HOME-QUICK"})
+        self.assertEqual(failed["displayName"], "HOME-QUICK")
         self.assertEqual(failed["analysisError"], {
             "code": "CSA-ENDPOINT-ANALYSIS-FAILED", "stage": "NORMALIZATION_STATE", "errorType": "PermissionError", "osCode": 13,
         })
@@ -130,6 +134,10 @@ class AnalysisRecoveryTests(Sprint5TestCase):
             self.assertEqual(item["status"], "COMPLETE")
             self.assertGreater(item["findingCount"], 0)
         model = UnifiedReportGenerator(self.storage).build_model(assessment_id)
+        names = {"LAB-EXE", "HOME-QUICK"}
+        self.assertEqual({row["displayName"] for row in model["endpoints"]}, names)
+        self.assertEqual({name for row in model["findings"] for name in row["endpointReferences"]}, names)
+        self.assertEqual({name for row in model["remediationPlan"] for name in row["affectedEndpoints"]}, names)
         proof = model["integrity"]
         self.assertEqual(proof["signedReceiptIntegrity"], "VERIFIED")
         self.assertEqual(proof["evidencePackageIntegrity"], "VERIFIED")

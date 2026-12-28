@@ -83,10 +83,31 @@ class ProductDiscoveryTests(unittest.TestCase):
         summary = self.scan(products, index)
         rows = [row for row in summary.assessments if row.applicability == Status.AFFECTED]
         self.assertIn(("CVE-2026-81381", "CVE_LIST_CNA"), {(row.cve.cve_id, row.cve.source_identifier) for row in rows})
+
         self.assertTrue(any(row.cve.source_identifier == "NODEJS_VENDOR" for row in rows))
         self.assertEqual(summary.products_with_cpe, 0)
         self.assertTrue(all(row.cpe is None for row in rows))
 
+    def test_scoped_source_stops_before_fallback_and_proves_only_its_own_release(self):
+        from unittest.mock import Mock
+
+        products = self.inventory(_registration())
+        for records, result in (([], "NO_KNOWN_VULNERABILITIES"), (
+                [{"id": _CVE, "authority": "microsoft", "affected": [_affected()]}], "CONFIRMED")):
+            with self.subTest(result=result):
+                discovery = self.snapshot("CVE_LIST_CNA", {"vscode": records})
+                discovery.snapshots["CVE_LIST_CNA"]["datasetScope"] = {"completeWindowsReleases": [
+                    {"family": "vscode", "version": "1.120.0", "architecture": "x64", "complete": True}
+                ]}
+                fallback = Mock(spec=NoCpe)
+                summary = self.scan(products, discovery, fallback)
+                fallback.resolve.assert_not_called()
+                self.assertEqual(summary.evaluated_products, 1)
+                self.assertEqual(summary.product_evaluations[0].cve_result_status, result)
+                other = self.inventory(_registration(version="1.121.0"))
+                self.assertEqual(self.scan(other, discovery).evaluated_products, 0)
+                discovery.now = datetime(2026, 12, 27, tzinfo=timezone.utc)
+                self.assertEqual(self.scan(products, discovery).evaluated_products, 0)
     def test_verified_and_unverified_registrations_stable_when_reversed(self):
         index = self.cna(_affected())
         verified, unverified = _registration(), _registration(uninstallKey="")
@@ -174,8 +195,7 @@ class ProductDiscoveryTests(unittest.TestCase):
         self.assertEqual({row["provider"]: row["status"] for row in lookup},
                          {"NVD": "NOT_ATTEMPTED", "CVE_LIST_CNA": "FAILED", "NODEJS_VENDOR": "NOT_ATTEMPTED",
                           "MSRC": "FAILED", "OSV": "NOT_ATTEMPTED", "GITHUB_ADVISORY": "NOT_ATTEMPTED",
-                          "ENISA_EUVD": "NOT_ATTEMPTED", "DELL_DSA": "NOT_ATTEMPTED", "NVIDIA_BULLETINS": "NOT_ATTEMPTED",
-                          "CVEDETAILS": "NOT_ATTEMPTED"})
+                          "ENISA_EUVD": "NOT_ATTEMPTED", "DELL_DSA": "NOT_ATTEMPTED", "NVIDIA_BULLETINS": "NOT_ATTEMPTED"})
 
     def test_nvd_outage_and_cancel_checkpoint_keep_authoritative_hit(self):
         products = self.inventory(_registration())
@@ -197,7 +217,9 @@ class ProductDiscoveryTests(unittest.TestCase):
         self.assertEqual(saved.assessments[0].discovery_evidence[0]["provider"], "CVE_LIST_CNA")
         self.assertEqual(saved.product_evaluations[0].terminal_status, "PARTIAL")
         resumed = self.scan(products, index, checkpoint=checkpoint)
-        self.assertEqual((resumed.evaluated_products, len(resumed.assessments)), (1, 1))
+        # A proven hit survives the outage, but a single advisory cannot prove full coverage.
+        self.assertEqual((resumed.evaluated_products, len(resumed.assessments)), (0, 1))
+        self.assertEqual(resumed.assessments[0].applicability, Status.AFFECTED)
 
     def test_strict_possible_candidate_is_incomplete(self):
         software, = self.inventory(_registration()).products

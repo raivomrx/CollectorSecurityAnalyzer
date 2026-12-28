@@ -18,6 +18,7 @@ from csa_console.canonical import (
     write_canonical_json,
 )
 from csa_console.enums import SubmissionState
+from csa_console.endpoint_names import short_computer_name
 from csa_console.identifiers import random_id, utc_now, utc_text
 from csa_console.models import AssessmentSession, SubmissionReceipt
 from csa_console.network import source_is_allowed
@@ -258,6 +259,7 @@ class SubmissionService:
                     "sessionId": session_id,
                     "submissionId": submission_id,
                     "deviceId": package.manifest["deviceId"],
+                    "computerName": short_computer_name(package.evidence.get("device", {})),
                     "packageDigest": package.package_digest,
                     "transportDigest": received_digest,
                     "transport": "HTTPS",
@@ -364,6 +366,8 @@ class SubmissionService:
                 data, assessment_id=assessment_id, session_id=session.session_id, submission_id=submission_id,
                 profile_digest=session.collection_profile_digest, verified_receipt_digest=receipt["packageDigest"],
             )
+            if ("computerName" in entry and entry["computerName"] != short_computer_name(package.evidence.get("device", {}))):
+                raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-ENTRY")
             if (package.manifest["deviceId"] != entry["deviceId"] or package.manifest["collectorBuildDigest"]
                     not in session.report_configuration.get("trustedCollectorBuildDigests", [])):
                 raise AcceptedEvidenceError("CSA-ANALYSIS-ACCEPTED-COLLECTOR")

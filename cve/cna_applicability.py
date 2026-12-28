@@ -189,6 +189,15 @@ def evaluate_nvd_cna_version(software, record, identity, operating_system):
                 return None
             same_name = (_key(str(item.get("vendor", ""))) == _key(software.normalized_vendor)
                          and _key(str(item.get("product", ""))) == _key(software.normalized_product))
+            if (source == "secure@microsoft.com" and software.vendor.casefold() in {"microsoft", "microsoft corporation"}
+                    and str(item.get("vendor", "")).casefold() == "microsoft" and identity.vendor == "microsoft"):
+                expected = {
+                    "onedrive": ("microsoft onedrive", "onedrive for windows"),
+                    "visual_studio_code": ("microsoft visual studio code", "visual studio code"),
+                }.get(identity.product)
+                if expected:
+                    same_name = (software.product.casefold().removesuffix(" (user)").removesuffix(" (system)") == expected[0]
+                                 and str(item.get("product", "")).casefold() == expected[1])
             cpes = item.get("cpes", [])
             if not isinstance(cpes, list):
                 return None

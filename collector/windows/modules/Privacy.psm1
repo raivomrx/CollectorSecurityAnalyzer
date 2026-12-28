@@ -50,9 +50,17 @@ function New-CSAPrivacyState {
 }
 
 function Get-CSAPrivacyDeviceId {
-    param([string]$Hostname, $Context)
+    param([string]$Hostname, $Context, [string]$MachineGuid)
     $state=New-CSAPrivacyState $Context
-    try { return Get-CSAPrivacyDigest $Hostname $state 'endpoint' -Full }
+    try {
+        # Distinguish machines that share a Windows name. The local identifier
+        # is only an input to the existing assessment-scoped pseudonym.
+        $identity = $Hostname
+        if ($MachineGuid -match '^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$') {
+            $identity = "windows-machine:$MachineGuid"
+        }
+        return Get-CSAPrivacyDigest $identity $state 'endpoint' -Full
+    }
     finally { [Array]::Clear($state.Key,0,$state.Key.Length) }
 }
 
@@ -156,6 +164,10 @@ function Protect-CSAPrivacyValue {
 
 function Invoke-CSACollectionPrivacy {
     param($Document,$Policy,$Context)
+    $namePolicy = (ConvertTo-CSAPrivacyObject $Policy)['includeComputerName']
+    if ($null -ne $namePolicy -and $namePolicy -isnot [bool]) {
+        throw 'CSA-PRIVACY-POLICY: Computer name policy is malformed.'
+    }
     foreach($name in @('includeHostname','hashUsername','hashTenantId','includeIpAddresses','includeMacAddresses',
         'includeSoftwareInventory','includeBrowserExtensions','includeCertificateSubjects','includeLocalAdminNames','includeRawRegistryValues')) {
         if($Policy.$name -isnot [bool]) { throw 'CSA-PRIVACY-POLICY: Privacy policy is malformed.' }
@@ -169,6 +181,12 @@ function Invoke-CSACollectionPrivacy {
         # must never skip redaction. Production calls this stage exactly once.
         Add-CSAPrivacyIdentifiers $source $state
         $result=Protect-CSAPrivacyValue $source $state $Policy
+        if ($namePolicy -eq $true -and $source.Contains('device') -and $source.device -is [Collections.IDictionary]) {
+            $name = [string]$source.device['computerName']
+            if ($name -match '^[\w-]{1,15}$' -and $name -notmatch '^(id-|sha256-|\d+$)') {
+                $result.device['computerName'] = $name
+            }
+        }
         if(-not $result.Contains('metadata')) { $result['metadata']=[ordered]@{} }
         $result.metadata['privacyMode']='PROFILE_ENFORCED'
         $result.metadata['privacyScope']=$state.Scope

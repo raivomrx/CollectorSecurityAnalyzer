@@ -336,7 +336,13 @@ function New-CSAEvidencePackage {
     }
     $signaturePath = Join-Path $payload "signatures\submission.sig"
     Write-CSACanonicalJson $signaturePath $signature
-    $deviceId = Get-CSAPrivacyDeviceId -Hostname $env:COMPUTERNAME -Context $Configuration.privacyContext
+    $machineGuid = $null
+    try {
+        $machineGuid = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid -ErrorAction Stop
+    } catch {
+        # Keep the existing hostname-derived identity on restricted systems.
+    }
+    $deviceId = Get-CSAPrivacyDeviceId -Hostname $env:COMPUTERNAME -Context $Configuration.privacyContext -MachineGuid $machineGuid
     $manifest = [ordered]@{
         assessmentId = [string]$Configuration.assessmentId
         collectionProfile = [string]$Configuration.collectionProfile

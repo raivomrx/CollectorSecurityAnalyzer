@@ -31,7 +31,6 @@ class SourceType(str, Enum):
     ENISA_EUVD = "ENISA_EUVD"
     DELL_DSA = "DELL_DSA"
     NVIDIA_BULLETINS = "NVIDIA_BULLETINS"
-    CVEDETAILS = "CVEDETAILS"
 
 
 class ExploitationStatus(str, Enum):

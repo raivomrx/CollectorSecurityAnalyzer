@@ -205,7 +205,7 @@
       const row = document.createElement("tr");
       row.dataset.index = String(index);
       const values = [
-        item.deviceId,
+        item.displayName,
         item.status === "ERROR" ? "Analysis failed" : item.status === "COMPLETE" ? "Assessed" : item.status,
         item.transport,
         item.coveragePercent === null ? "-" : `${item.coveragePercent}%`,
@@ -261,7 +261,7 @@
     const root = $("endpoint-detail");
     root.replaceChildren();
     const heading = document.createElement("h3");
-    heading.textContent = `Endpoint ${item.deviceId}`;
+    heading.textContent = item.displayName;
     const list = document.createElement("dl");
     const values = {
       "Submission ID": item.submissionId,
@@ -386,7 +386,7 @@
       appendCvePipeline(
         pipelineRoot,
         endpoint.cveSummary?.productEvaluations || [],
-        endpoint.deviceId,
+        endpoint.displayName,
       );
     });
   }

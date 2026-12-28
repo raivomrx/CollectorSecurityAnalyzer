@@ -100,6 +100,7 @@ def build_exposure_fixture(
         analyzed_product("Audacity"),
         analyzed_product("Vulnerable App", matches=("AFFECTED",)),
         analyzed_product("Possible App", matches=("POSSIBLY_AFFECTED",)),
+        analyzed_product("Partial confirmed", terminal="PARTIAL", matches=("AFFECTED",) * 36 + ("NOT_EVALUATED",)),
         analyzed_product("Partial App", terminal="PARTIAL", matches=("NOT_EVALUATED",)),
         analyzed_product("Mixed Clean"),
         analyzed_product("Mixed Vulnerable", matches=("AFFECTED",)),
@@ -209,19 +210,20 @@ class ExposureHtmlTests(Sprint5TestCase):
             )
         }
         self.assertEqual(rows, {
-            "Unknown App": "Not evaluated", "Ineligible App": "Not evaluated",
-            "Provider Failure": "Not evaluated", "Audacity": "No known vulnerabilities found",
-            "Vulnerable App": "1 confirmed", "Possible App": "1 possible",
-            "Partial App": "Partially evaluated", "Mixed Clean": "Partially evaluated",
-            "Mixed Vulnerable": "1 confirmed · Partially evaluated",
+            "Audacity": "No known vulnerabilities found",
+            "Vulnerable App": "1 confirmed", "Mixed Vulnerable": "1 confirmed", "Partial confirmed": "36 confirmed",
         })
-        self.assertIn("9 software product/version entries across 2 endpoints", table)
+        self.assertIn("10 software product/version entries across 2 endpoints", table)
+        worklist = table.split('id="technical-worklist"', 1)[1]
+        for name in ("Possible App", "Provider Failure", "Partial confirmed", "Mixed Clean"):
+            self.assertIn(name, worklist)
+        self.assertIn("CVE-2026-10036", worklist)
         self.assertNotIn("normalized products", table)
 
     def test_single_endpoint_summary_uses_singular(self):
         generator = build_exposure_fixture(self, mixed=False)
         html = generator.generate(self.assessment.assessment_id).read_text(encoding="utf-8")
-        self.assertIn("9 software product/version entries across 1 endpoint</p>", html)
+        self.assertIn("10 software product/version entries across 1 endpoint</p>", html)
 
 
 if __name__ == "__main__":

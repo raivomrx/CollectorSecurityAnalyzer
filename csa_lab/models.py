@@ -179,3 +179,4 @@ class EndpointDashboardItem:
     cve_analysis_status: str = "NOT_PERFORMED"
     cve_summary: dict[str, Any] = field(default_factory=dict)
     analysis_error: dict[str, Any] = field(default_factory=dict)
+    display_name: str = ""

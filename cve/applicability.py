@@ -209,6 +209,8 @@ def _evaluate_match(
     if parsed is None:
         return _unknown("APPLICABILITY_INCOMPLETE", "CPE criteria could not be parsed")
     vulnerable = match["vulnerable"]
+    if parsed.part == "h" and not vulnerable:
+        return _unknown("ADVISORY_CONDITIONS_UNRESOLVED", "Required hardware is outside the evaluated software scope", [criteria])
     if parsed.part == "o" and not vulnerable:
         platform = platform_matches(parsed.product, read_environment(environment, OS_KEYS), exact_product=True)
         if platform is None:
@@ -225,7 +227,7 @@ def _evaluate_match(
         ):
             if vulnerable:
                 return _excluded("PRODUCT_MISMATCH_CONFIRMED", "Vulnerable criterion describes a different product", criteria)
-            return _unknown("MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "Prerequisite application is outside the evaluated product", [criteria])
+            return _unknown("ADVISORY_CONDITIONS_UNRESOLVED", "Prerequisite application is outside the evaluated product", [criteria])
         installed, scheme = evidence.interpreted, evidence.scheme
         version_source = evidence.source
 
@@ -244,6 +246,8 @@ def _evaluate_match(
     if desktop_start:
         match = {**match, "versionStartIncluding": desktop_start}
         parsed = replace(parsed, target_sw="windows")
+    if parsed.part == "a" and scheme == "numeric" and installed:
+        exact, match = _historical_release_bounds(parsed, installed, exact, match)
     version = _evaluate_version(installed, scheme, exact, match, criteria, vulnerable)
     if desktop_start and version.status == ApplicabilityStatus.AFFECTED:
         version = replace(
@@ -309,6 +313,24 @@ def _teams_windows_desktop_start(
     return start if compare_applicability_versions(start, upper).order == -1 else None
 
 
+def _historical_release_bounds(parsed, installed, exact, match):
+    """Compare old build-qualified releases only across distinct release numbers."""
+    family = (parsed.vendor, parsed.product)
+    suffix = {("vmware", "workstation"): r"_build_\d+", ("wireshark", "wireshark"): r"[a-z]"}.get(family)
+    if not suffix or not re.fullmatch(r"\d+\.\d+\.\d+", installed):
+        return exact, match
+
+    def release(value):
+        if not isinstance(value, str):
+            return value
+        part = re.fullmatch(r"(\d+\.\d+\.\d+)" + suffix, value)
+        if part and compare_applicability_versions(installed, part[1]).order in {-1, 1}:
+            return part[1]
+        return value
+
+    return release(exact), {key: release(value) if key in (*START, *END) else value for key, value in match.items()}
+
+
 def _evaluate_version(
     installed: str | None, scheme: str, exact: str, match: dict[str, Any], criteria: str, vulnerable: bool,
 ) -> EvaluationResult:
@@ -363,6 +385,11 @@ def _evaluate_environment(
     for component, keys in ENVIRONMENT_COMPONENTS.items():
         expected_value = getattr(parsed, component)
         if expected_value == "*":
+            continue
+        if (component == "update" and expected_value == "-" and parsed.part == "a"
+                and (identity.vendor, identity.product) == ("wireshark", "wireshark")
+                and software.vendor.casefold().startswith("the wireshark developer community")
+                and re.fullmatch(r"Wireshark \d+\.\d+\.\d+(?: (?:x64|x86))?", software.product, re.I)):
             continue
         if (component == "sw_edition" and expected_value == "-"
                 and (identity.vendor, identity.product) == ("nodejs", "node.js")

@@ -87,7 +87,8 @@ class AdvisoryDiscoveryTests(unittest.TestCase):
                 summary = self.scan(_REGISTRATION)
                 row, = summary.assessments
                 self.assertEqual((row.cve.cve_id, row.applicability, row.cve.severity), (expected, Status.AFFECTED, severity))
-                self.assertEqual(summary.evaluated_products, 1)
+                self.assertEqual(summary.evaluated_products, 0)
+                self.assertEqual(summary.product_evaluations[0].cve_result_status, "CONFIRMED")
                 self.assertIsNone(row.cpe)
                 evidence, = row.discovery_evidence
                 self.assertEqual((evidence["provider"], evidence["fixedVersion"]), (provider, fix))

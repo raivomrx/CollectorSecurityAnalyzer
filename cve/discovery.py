@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-import os
 from pathlib import Path
 import re
 import zlib
@@ -18,6 +17,7 @@ from cve.models import ApplicabilityStatus as Status, CveAssessment, CveDataQual
 from cve.providers.cve_program import parse_cna_affected
 from cve.vendor_identity import DELL_PRODUCTS, EUVD_FAMILIES, NVIDIA_PRODUCTS
 from software.ecosystem import CATALOG
+from software.version import compare_applicability_versions
 
 
 _STABLE_NODE = re.compile(r"(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})", re.ASCII)
@@ -28,7 +28,7 @@ _SOURCE_FAMILIES = {
     "CVE_LIST_CNA": CNA_FAMILIES, "NODEJS_VENDOR": frozenset({"nodejs"}), "MSRC": MSRC_FAMILIES,
     "OSV": _PACKAGE_FAMILIES, "GITHUB_ADVISORY": _PACKAGE_FAMILIES,
     "ENISA_EUVD": EUVD_FAMILIES, "DELL_DSA": frozenset(DELL_PRODUCTS.values()),
-    "NVIDIA_BULLETINS": frozenset(NVIDIA_PRODUCTS.values()), "CVEDETAILS": frozenset({"nodejs", "vscode", "edge"}),
+    "NVIDIA_BULLETINS": frozenset(NVIDIA_PRODUCTS.values()),
 }
 _NORMALIZED_PROVIDERS = _SOURCE_FAMILIES.keys() - {"CVE_LIST_CNA", "NODEJS_VENDOR"}
 
@@ -47,13 +47,9 @@ class ProductDiscovery:
         self.now = now or datetime.now(timezone.utc)
         self.snapshots = {}
         self.revisions = {}
-        authorized_directory = os.getenv("CSA_CVEDETAILS_SNAPSHOT_DIR")
         for provider, file in SOURCE_FILES.items():
-            if provider == "CVEDETAILS" and directory == SNAPSHOT_DIRECTORY and not authorized_directory:
-                continue
-            source_directory = Path(authorized_directory) if provider == "CVEDETAILS" and authorized_directory else directory
             try:
-                document, digest = load_snapshot(source_directory / file, provider)
+                document, digest = load_snapshot(directory / file, provider)
                 if utc_date(document["snapshotAt"]) > self.now:
                     raise ValueError("Snapshot date in the future")
             except (OSError, EOFError, ValueError, RecursionError, zlib.error):
@@ -85,9 +81,6 @@ class ProductDiscovery:
                 continue
             snapshot = self.snapshots.get(provider)
             if snapshot is None:
-                if provider == "CVEDETAILS":
-                    trace["reason"] = "AUTHORIZED_SNAPSHOT_UNAVAILABLE"
-                    continue
                 trace.update(status="FAILED", reason="SNAPSHOT_UNAVAILABLE")
                 continue
             trace.update(snapshotAt=snapshot["snapshotAt"], revision=snapshot["revision"],
@@ -102,8 +95,11 @@ class ProductDiscovery:
             if provider == "MSRC" and identity.version.interpreted and not identity.version.reason:
                 version = identity.version.interpreted
                 records = [row for row in records if _may_cover_branch(row, version)]
+                if not records:
+                    trace["reason"] = "RELEASE_BRANCH_NOT_COVERED"
             stale = self.now - utc_date(snapshot["snapshotAt"]) > _STALE_AGE
             trace["status"] = "STALE" if stale else "COMPLETE" if records else "EMPTY"
+            first = len(result.rows)
             for record in records[:MAX_FAMILY_ROWS]:
                 try:
                     control.check()
@@ -131,6 +127,8 @@ class ProductDiscovery:
                 else:
                     outcome = advisory_outcome(identity, record)
                 if outcome is None:
+                    if provider == "CVE_LIST_CNA":
+                        trace.update(status="PARTIAL", reason="UNRESOLVED_CNA_SCOPE")
                     continue
                 status, reason, code, fixed, ranges = outcome
                 if stale and status == Status.NOT_AFFECTED:
@@ -143,7 +141,28 @@ class ProductDiscovery:
                 trace.update(status="PARTIAL", reason="SOURCE_RECORD_LIMIT")
             if trace["status"] in {"EMPTY", "COMPLETE"} and snapshot.get("datasetScope", {}).get("truncatedProducts"):
                 trace.update(status="PARTIAL", reason="UPSTREAM_QUERY_LIMIT")
+            if (trace["status"] in {"EMPTY", "COMPLETE"} and _covers_release(snapshot, identity)
+                    and trace.get("reason") != "RELEASE_BRANCH_NOT_COVERED"
+                    and all(row.applicability in {Status.AFFECTED, Status.NOT_AFFECTED}
+                            for row in result.rows[first:])):
+                trace["applicabilityScopeComplete"] = True
+                break
         return result
+
+
+def _covers_release(snapshot, identity):
+    """Only explicit complete Windows coverage of the exact variant can prove absence."""
+    scope = snapshot.get("datasetScope", {})
+    releases = scope.get("completeWindowsReleases", [])
+    version = identity.version.interpreted
+    if not version or identity.version.reason or not identity.architecture or not isinstance(releases, list):
+        return False
+    if compare_applicability_versions(version, version, identity.version.scheme).order != 0:
+        return False
+    return any(isinstance(item, dict) and item.get("family") == identity.family
+               and item.get("version") == version and item.get("architecture") == identity.architecture
+               and item.get("package") == identity.package and item.get("complete") is True
+               for item in releases)
 
 
 def _may_cover_branch(record, version):
@@ -381,7 +400,13 @@ def merge_assessments(nvd, independent, rejected):
             continue
         authority = [row for row in rows if any(not entry["stale"] for entry in row.discovery_evidence)
                      and row.applicability in {Status.AFFECTED, Status.NOT_AFFECTED}]
-        available = authority or rows
+        # A stale or conditional advisory cannot override a direct NVD decision.
+        nvd_decisions = [row for row in rows if not row.discovery_evidence
+                         and row.applicability in {Status.AFFECTED, Status.NOT_AFFECTED}
+                         and row.reason_code != "PRODUCT_MISMATCH_CONFIRMED"]
+        # A package- or vendor-specific decision takes precedence over a generic
+        # CPE range. Retain the NVD evidence for technical review.
+        available = authority or nvd_decisions or rows
         statuses = {row.applicability for row in available}
         conflict = Status.AFFECTED in statuses and Status.NOT_AFFECTED in statuses
         order = {Status.AFFECTED: 0, Status.NOT_AFFECTED: 1, Status.POSSIBLY_AFFECTED: 2, Status.NOT_EVALUATED: 3}

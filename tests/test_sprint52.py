@@ -50,7 +50,7 @@ class Sprint52IntelligenceTests(unittest.TestCase):
     def test_endpoint_identity_uses_real_name_and_fallbacks(self) -> None:
         self.assertEqual(_endpoint_display_name({"computerName": "DELL-MINI"}), "DELL-MINI")
         self.assertEqual(_endpoint_display_name({"hostName": "LENOVO-T14"}), "LENOVO-T14")
-        self.assertEqual(_endpoint_display_name({"computerName": "id-deadbeef", "fqdn": "pc.lab"}), "pc.lab")
+        self.assertEqual(_endpoint_display_name({"computerName": "id-deadbeef", "fqdn": "pc.lab"}), "")
 
     def test_user_inventories_deduplicate_by_sid(self) -> None:
         evidence = {

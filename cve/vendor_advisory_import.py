@@ -6,7 +6,6 @@ import re
 
 from cve.advisory_import import _ids, _references, _when
 from cve.discovery_advisories import cvss_fields
-from cve.cpe_resolver import parse_cpe23_components
 from cve.discovery_snapshot import CVE_ID, safe_https
 from cve.vendor_identity import DELL_PRODUCTS, NVIDIA_PRODUCTS, advisory_family
 
@@ -185,51 +184,3 @@ def nvidia_csaf_records(document, source):
                        published=_when(tracking.get("initial_release_date")), modified=_when(tracking.get("current_release_date")),
                        cvss=cvss_fields(score.get("baseScore"), score.get("vectorString"), score.get("baseSeverity")),
                        references=[source], targets=targets)
-
-
-_CVEDETAILS_CATALOG = {("nodejs", "node.js"): "nodejs", ("microsoft", "visual_studio_code"): "vscode",
-                       ("microsoft", "edge"): "edge"}
-
-
-def cvedetails_records(export):
-    """Accept the NVD 2.0-compatible JSON export from an authorized account."""
-    for envelope in export["vulnerabilities"]:
-        record = envelope["cve"]
-        cve = record["id"]
-        if not CVE_ID.fullmatch(cve) or str(record.get("vulnStatus", "")).casefold() == "rejected":
-            continue
-        by_family = defaultdict(list)
-        for config in record.get("configurations", []):
-            nodes = config.get("nodes", [])
-            if config.get("negate") or any(node.get("negate") or node.get("children") for node in nodes):
-                continue
-            for node in nodes:
-                matches = node.get("cpeMatch", [])
-                for match in matches:
-                    cpe = parse_cpe23_components(match.get("criteria", ""))
-                    if not match.get("vulnerable") or not cpe or cpe.part != "a":
-                        continue
-                    family = _CVEDETAILS_CATALOG.get((cpe.vendor, cpe.product))
-                    if not family or cpe.target_sw not in {"windows", "*"}:
-                        continue
-                    conditional = (len(nodes) != 1 or (node.get("operator") != "OR" and len(matches) != 1)
-                                   or any(getattr(cpe, key) != "*" for key in ("update", "edition", "language", "sw_edition", "target_hw", "other")))
-                    minimum = match.get("versionStartIncluding") or match.get("versionStartExcluding")
-                    maximum = match.get("versionEndExcluding") or match.get("versionEndIncluding")
-                    versions = [cpe.version] if cpe.version not in {"*", "-"} and not (minimum or maximum) else []
-                    if not (minimum or maximum or versions):
-                        continue
-                    if cpe.version not in {"*", "-"} and (minimum or maximum):
-                        conditional = True
-                    by_family[family].append(dict(sourceRange=match, minimum=minimum, maximum=maximum, versions=versions,
-                        minimumInclusive="versionStartExcluding" not in match, maximumInclusive="versionEndIncluding" in match,
-                        scheme="numeric", conditions=["Verify advisory product conditions"] if conditional else []))
-        metrics = record.get("metrics", {})
-        score = next((row.get("cvssData", {}) for field in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30")
-                      for row in metrics.get(field, []) if row.get("type") == "Primary"), {})
-        for family, targets in by_family.items():
-            yield family, dict(id=cve, originalId=cve, authority="CVEDetails authorized export",
-                               published=_when(record.get("published")), modified=_when(record.get("lastModified")),
-                               cvss=cvss_fields(score.get("baseScore"), score.get("vectorString"), score.get("baseSeverity")),
-                               references=_references([row.get("url") for row in record.get("references", [])],
-                                                      f"https://www.cvedetails.com/cve/{cve}/"), targets=targets)

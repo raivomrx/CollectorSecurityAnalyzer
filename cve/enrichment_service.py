@@ -32,6 +32,7 @@ from cve.models import ApplicabilityStatus, CveAssessment, CveScanSummary
 from cve.prioritization import PriorityLevel, calculate_priority
 from cve.providers.base import VulnerabilityDataProvider
 from cve.providers.cisa_kev import CisaKevProvider
+from cve.providers.cve_program import CveProgramProvider
 from cve.provenance import ConflictType, DataConflict, ProvenanceRecord, retrieved_now
 
 LOGGER = logging.getLogger(__name__)
@@ -87,8 +88,14 @@ class VulnerabilityEnrichmentService:
         deadline = None
         for provider in sorted(self.providers, key=lambda source: not isinstance(source, CisaKevProvider)):
             state = execution_states[provider.name]
-            state.eligible = cves_total
-            if not eligible_ids:
+            provider_ids = ordered_eligible_ids
+            if isinstance(provider, CveProgramProvider):
+                unresolved = {row.cve.cve_id for row in candidates if row.applicability in {
+                    ApplicabilityStatus.POSSIBLY_AFFECTED, ApplicabilityStatus.NOT_EVALUATED
+                } or not row.reason_code}
+                provider_ids = [cve_id for cve_id in ordered_eligible_ids if cve_id in unresolved]
+            state.eligible = len(provider_ids)
+            if not provider_ids:
                 continue
             started = time.monotonic()
             local_kev = isinstance(provider, CisaKevProvider)
@@ -102,7 +109,7 @@ class VulnerabilityEnrichmentService:
                 # The fixed catalog is independent of the slower CVE record budget.
                 deadline = time.monotonic() + timeout
             control = AnalysisControl(cancel_event, deadline)
-            for cve_id in ordered_eligible_ids:
+            for cve_id in provider_ids:
                 try:
                     if local_kev:
                         evidence, status = provider.enrich(cve_id), provider.status()
@@ -173,8 +180,8 @@ class VulnerabilityEnrichmentService:
         if eligible_ids:
             # A successful membership lookup cannot cover a missing CNA record.
             enrichment_coverage_percent = min(
-                (round(100 * (state.checked - state.missing) / len(eligible_ids), 1)
-                 for state in execution_states.values()), default=0.0)
+                (round(100 * (state.checked - state.missing) / state.eligible, 1)
+                 for state in execution_states.values() if state.eligible), default=0.0)
         enrichment_complete = (
             enrichment_coverage_percent == 100.0
             and all(status.succeeded and not status.partial and not status.error_message for status in provider_statuses if status.enabled)
@@ -301,7 +308,6 @@ def _interruption_code(error):
 
 
 def _provider_result(provider, cve_id, signal):
-    from cve.providers.cve_program import CveProgramProvider
     result = provider.enrich(cve_id, cancel_event=signal) if isinstance(provider, CveProgramProvider) else provider.enrich(cve_id)
     if result is not None and result.cve_id != cve_id:
         raise ValueError("Enrichment record ID mismatch")
@@ -575,10 +581,12 @@ def resolved_assessments(summary, enrichment):
 def kev_check(enrichment, assessment_complete):
     """Scope and freshness for the report's verified membership count."""
     source = next((item for item in enrichment.provider_statuses if item.provider == CisaKevProvider.name), None) if enrichment else None
-    state = source.state if source and source.state else "NOT_EVALUATED"
+    catalogue_state = source.state if source and source.state else "NOT_EVALUATED"
+    state = catalogue_state
     if state == "COMPLETE" and not assessment_complete:
         state = "PARTIAL"
-    return {"state": state, "checked": source.checked if source else 0, "eligible": source.eligible if source else 0,
+    return {"state": state, "catalogueState": catalogue_state,
+            "checked": source.checked if source else 0, "eligible": source.eligible if source else 0,
             "retrievedAt": source.retrieved_at if source else None, "catalogAt": source.catalog_at if source else None,
             "revision": source.revision if source else None}
 

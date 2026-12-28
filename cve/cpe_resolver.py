@@ -7,7 +7,7 @@ import hashlib
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -17,7 +17,7 @@ from cve.client import NvdClient
 from cve.environment import OS_KEYS, architecture_identity, os_identity, platform_matches, read_environment
 from cve.models import CpeCandidate, CpeMatchStatus
 from software.models import SoftwareProduct
-from software.version import VersionEvidence, compare_applicability_versions, installed_version_evidence
+from software.version import VersionEvidence, compare_applicability_versions, installed_version_evidence, python_registration
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MAPPING_PATH = Path(__file__).resolve().parent.parent / "software" / "cpe_mappings.json"
@@ -96,7 +96,7 @@ class CpeResolver:
             software.normalized_vendor, software.normalized_product, software.version,
             software.vendor, software.product, software.architecture, operating_system,
             software.normalization_trace, self.discovery_aliases, self.mappings,
-            self.minimum_confidence, self.ambiguous_score_difference, '5.7.0.3',
+            self.minimum_confidence, self.ambiguous_score_difference, '5.7.1.2',
         ], sort_keys=True, default=str)
         cached = self._resolution_cache.get(cache_key)
         if cached is not None:
@@ -144,7 +144,14 @@ class CpeResolver:
         }
         started = time.perf_counter()
         try:
-            candidates = self._resolve_nvd(software, trace)
+            lookup_product = software
+            if python_registration(software) == "Core Interpreter":
+                # The core MSI uses CPython's public release identity. Only
+                # catalogue candidates are shared, never installation verdicts.
+                lookup_product = replace(software, product=software.product.replace(" Core Interpreter", ""),
+                                         normalized_product=f"Python {installed.interpreted}")
+                trace["mappingEvidence"] = "CPYTHON_CORE_MSI"
+            candidates = self._resolve_nvd(lookup_product, trace)
         except Exception as error:
             trace["terminalStatus"] = "FAILED"
             trace["rejectionReason"] = "Remote CPE provider failed; see provider status"
@@ -249,6 +256,10 @@ class CpeResolver:
         mapping = self.mappings.get(key)
         if not isinstance(mapping, dict):
             return None
+        if mapping.get("requiredVersionSource"):
+            version = installed_version_evidence(software)
+            if version.reason or version.source != mapping["requiredVersionSource"]:
+                return None
         if mapping.get("requiredPackageRole") and software.normalization_trace.get("packageIdentity", {}).get("role") != mapping["requiredPackageRole"]:
             return None
         if mapping.get("observedPublisher") and software.vendor.casefold() != mapping["observedPublisher"].casefold():
@@ -303,7 +314,7 @@ class CpeResolver:
         query = str(alias.get("query") or software.normalized_product).strip()
         identity = f"{software.normalized_vendor}|{software.normalized_product}|{query}".casefold()
         # Raw catalog entries are always ranked again under current rules.
-        trace["resolverRulesVersion"] = "5.7.1"
+        trace["resolverRulesVersion"] = "5.7.1.2"
         trace["identityRulesDigest"] = hashlib.sha256(json.dumps(alias, sort_keys=True).encode()).hexdigest()
         cache = getattr(self.client, "cache", None)
         catalog_record = getattr(cache, "get_cpe_catalog_record", None)

@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+from cve.discovery_snapshot import SOURCE_FILES
+
 
 _COMPLETE = {"COMPLETE", "EMPTY"}
 
@@ -25,7 +27,8 @@ def discovery_metrics(endpoints):
             identified += bool(trace.get("identified"))
             candidates += int(trace.get("candidateRelationships", 0))
             resolved += int(trace.get("resolvedRelationships", 0))
-            lookups = trace.get("lookups", [])
+            lookups = [lookup for lookup in trace.get("lookups", [])
+                       if lookup["provider"] == "NVD" or lookup["provider"] in SOURCE_FILES]
             outcomes = {lookup["status"] for lookup in lookups}
             status = next((name for name in ("COMPLETE", "EMPTY", "PARTIAL", "STALE", "FAILED") if name in outcomes), "NOT_ATTEMPTED")
             states[status] += 1

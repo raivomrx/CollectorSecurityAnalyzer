@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+import gzip
 import hashlib
 import json
 import logging
@@ -22,6 +23,7 @@ import requests
 from cve.advisory_refresh import PublicInputs, _atomic, _json_bytes, build_index
 from cve.cache import DEFAULT_CACHE_PATH
 from cve.discovery_advisories import valid_target
+from cve.discovery_import import build as build_discovery_index
 from cve.discovery_snapshot import CVE_ID, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot, utc_date
 from cve.exceptions import CveScanCancelled
 from cve.providers.cisa_kev import DEFAULT_KEV_CACHE_PATH, DEFAULT_KEV_FEED_URL, validate_kev_catalog
@@ -32,11 +34,11 @@ from software.lifecycle_refresh import refresh_lifecycle
 LOG = logging.getLogger(__name__)
 LIFECYCLE_FILE = "vendor_lifecycle_snapshot.json"
 KEV_FILE = "cisa-kev.json"
-AUTOMATIC = ("CISA_KEV", "MSRC", "ENISA_EUVD", "OSV", "GITHUB_ADVISORY", "NVIDIA_BULLETINS", "LIFECYCLE")
+AUTOMATIC = ("CISA_KEV", "NODEJS_VENDOR", "MSRC", "ENISA_EUVD", "OSV", "GITHUB_ADVISORY", "NVIDIA_BULLETINS", "LIFECYCLE")
 KEV_MAX_AGE = timedelta(hours=6)
 NAMES = {"MSRC": "Microsoft MSRC", "ENISA_EUVD": "ENISA EUVD", "OSV": "OSV", "GITHUB_ADVISORY": "GitHub Advisory Database",
          "NVIDIA_BULLETINS": "NVIDIA PSIRT", "DELL_DSA": "Dell Security Advisories", "CVE_LIST_CNA": "CVE List CNA",
-         "NODEJS_VENDOR": "Node.js Security WG", "CVEDETAILS": "CVEDetails", "LIFECYCLE": "Vendor lifecycle",
+         "NODEJS_VENDOR": "Node.js Security WG", "LIFECYCLE": "Vendor lifecycle",
          "CISA_KEV": "CISA KEV", "NVD": "NVD API and response cache"}
 
 
@@ -69,21 +71,35 @@ def _sync_provider(name, inputs, destination, now):
         _atomic(destination / KEV_FILE, _json_bytes(dict(cached_at=now.isoformat(), data=catalog, sha256=meta["sha256"])))
         return {"records": catalog["count"]}
     options = dict(provider=name, output=destination, months=24)
-    if name == "NVIDIA_BULLETINS":
-        raw, _ = inputs.get("https://api.github.com/repos/NVIDIA/product-security/commits", "nvidia-revision",
+    if name in {"NVIDIA_BULLETINS", "NODEJS_VENDOR"}:
+        repo, key = ("nodejs/security-wg", "nodejs") if name == "NODEJS_VENDOR" else ("NVIDIA/product-security", "nvidia")
+        raw, _ = inputs.get(f"https://api.github.com/repos/{repo}/commits", f"{key}-revision",
                             params={"per_page": 1}, limit=128 * 1024)
         commit = json.loads(raw)[0]["sha"]
         if not re.fullmatch(r"[a-f0-9]{40}", commit):
-            raise ValueError("Invalid NVIDIA upstream revision")
-        raw, metadata = inputs.get(f"https://codeload.github.com/NVIDIA/product-security/tar.gz/{commit}",
-                                   "nvidia-pinned-archive", limit=16 * 1024 * 1024)
+            raise ValueError("Invalid upstream revision")
+        raw, metadata = inputs.get(f"https://codeload.github.com/{repo}/tar.gz/{commit}",
+                                   f"{key}-pinned-archive", limit=16 * 1024 * 1024)
         archive = destination / "vendor.tar.gz"
         _atomic(archive, raw)
+        if name == "NODEJS_VENDOR":
+            snapshot = build_discovery_index(archive, name, metadata["sha256"], commit, now.isoformat())
+            _atomic(destination / SOURCE_FILES[name], gzip.compress(_json_bytes(snapshot), mtime=0))
+            return {"records": len(snapshot["products"]["nodejs"])}
         options.update(archive=archive, sha256=metadata["sha256"], revision=commit)
     result = build_index(SimpleNamespace(**options), inputs, now)
     if result["scope"].get("truncatedProducts"):
         raise IncompleteFeed("Public feed exceeded its bounded page budget")
     return result
+
+
+def _valid_refresh_row(name, row):
+    if not CVE_ID.fullmatch(str(row.get("id", ""))):
+        return False
+    if name == "NODEJS_VENDOR":
+        return all(isinstance(row.get(key), str) and row[key] for key in ("affected", "fixed"))
+    targets = row.get("targets")
+    return isinstance(targets, list) and bool(targets) and all(map(valid_target, targets))
 
 
 class IncompleteFeed(ValueError):
@@ -183,6 +199,13 @@ class IntelligenceRefresh:
                                       deadline=time.monotonic() + 240, request_limit=150)
                 for name in providers:
                     inputs.check()
+                    if name == "NODEJS_VENDOR":
+                        try:
+                            current_node, _ = load_snapshot(staged / SOURCE_FILES[name], name)
+                            if timedelta(0) <= now - utc_date(current_node["snapshotAt"]) < timedelta(days=14):
+                                continue
+                        except (OSError, ValueError, EOFError, CompressionError, RecursionError):
+                            pass
                     output = Path(working) / name
                     output.mkdir()
                     try:
@@ -192,9 +215,8 @@ class IntelligenceRefresh:
                         if name in SOURCE_FILES:
                             document, _ = load_snapshot(candidate, name)
                             rows = [row for family in document["products"].values() for row in family]
-                            if utc_date(document["snapshotAt"]) > now or not rows or any(
-                                not CVE_ID.fullmatch(str(row.get("id", ""))) or not isinstance(row.get("targets"), list)
-                                or not row["targets"] or not all(map(valid_target, row["targets"])) for row in rows
+                            if utc_date(document["snapshotAt"]) > now or not rows or not all(
+                                _valid_refresh_row(name, row) for row in rows
                             ):
                                 raise ValueError("Malformed, empty or future advisory snapshot")
                         elif not _read_json(candidate, 8 * 1024 * 1024):
@@ -229,17 +251,13 @@ class IntelligenceRefresh:
                 except OSError:
                     LOG.warning("Public intelligence status could not be saved")
 
-    def status(self, *, authorized_directory=None):
+    def status(self):
         now = self.now()
         directory = self.snapshot_directory()
         rows = []
         for provider, file in SOURCE_FILES.items():
             path = directory / file
-            if provider == "CVEDETAILS":
-                path = Path(authorized_directory) / file if authorized_directory else None
             try:
-                if path is None:
-                    raise FileNotFoundError
                 info = path.stat()
                 updated, revision, scope = _snapshot_status(path, provider, info.st_mtime_ns, info.st_size)
                 state = "FRESH"
@@ -250,7 +268,7 @@ class IntelligenceRefresh:
                 rows.append(dict(provider=provider, updatedAt=updated, revision=revision, scope=scope,
                                  automated=provider in self.providers, state=state))
             except FileNotFoundError:
-                rows.append(dict(provider=provider, state="OPTIONAL" if provider == "CVEDETAILS" else "MISSING"))
+                rows.append(dict(provider=provider, state="MISSING"))
             except (OSError, ValueError, EOFError, CompressionError, RecursionError):
                 rows.append(dict(provider=provider, state="FAILED"))
         lifecycle = directory / LIFECYCLE_FILE

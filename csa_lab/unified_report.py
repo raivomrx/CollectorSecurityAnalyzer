@@ -15,6 +15,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from cve.status import normalize_metadata, aggregate_statuses, kev_display
 from cve.prioritization import kev_priority_basis
 from csa_console.integrity import verify_recorded_evidence
+from csa_console.endpoint_names import endpoint_labels as device_labels, short_computer_name
 from csa_console.audit import ConsoleAuditLog
 from csa_console.canonical import sha256_bytes, sha256_value
 from csa_console.finding_semantics import client_finding_semantics, is_internal_summary_control
@@ -126,10 +127,12 @@ class UnifiedReportGenerator:
             )
             for endpoint in latest
         ]
+        labels = device_labels(index, {item["deviceId"]: item["displayName"] for item in endpoints})
+        for endpoint in endpoints:
+            endpoint["displayName"] = labels[endpoint["deviceId"]]
+            endpoint["identity"]["computerName"] = endpoint["displayName"]
         endpoints.sort(key=lambda item: (item["displayName"], item["submissionId"]))
-        for position, endpoint in enumerate(endpoints, start=1):
-            if not endpoint["displayName"] or endpoint["displayName"].startswith("id-"):
-                endpoint["displayName"] = f"Endpoint {position:02d}"
+        for endpoint in endpoints:
             endpoint["anchorId"] = f"endpoint-{_slug(endpoint['submissionId'])}"
             endpoint["cveSummary"] = _endpoint_cve_summary(endpoint)
             endpoint["risk"] = _endpoint_risk_model(endpoint)
@@ -308,9 +311,15 @@ class UnifiedReportGenerator:
                 for name in finding["endpointReferences"]
             ]
         framework_rows = _framework_rows(fleet_findings)
-        software_security = _software_security_overview(endpoints, vulnerability_exposure, remediation_plan, fleet_findings)
+        inventory = _software_security_overview(endpoints, vulnerability_exposure, remediation_plan, fleet_findings)
+        software_security = [row for row in inventory if row["cveStatus"]]
+        for row in inventory:
+            if row["cveStatus"]:
+                continue
+            for installation in row["installations"]:
+                installation["inventoryAnchor"] = row["anchorId"]
         security_by_installation = {item["anchor"]: {"anchor": row["anchorId"], "label": f"{row['software']} {row['version']}"}
-                                    for row in software_security for item in row["installations"]}
+                                    for row in inventory for item in row["installations"]}
         for finding in fleet_findings:
             finding["frameworkLinks"] = [
                 {"anchor": row["anchorId"], "label": row["framework"] + " " + row["controlId"]}
@@ -327,7 +336,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.1",
+            "reportVersion": "CSA-5.7.1.2",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -444,6 +453,7 @@ class UnifiedReportGenerator:
             "softwareMatrix": software_matrix,
             "priorityActions": priority_actions,
             "softwareSecurity": software_security,
+            "softwareInventory": inventory,
             "passwordPolicySummary": _password_policy_summary(endpoints),
             "charts": {
                 "severityDistribution": _counter_rows(
@@ -647,6 +657,12 @@ class UnifiedReportGenerator:
             endpoint.get("cveSummary", {}).get("softwareResults", [])
         )
         for software in software_results:
+            for detail in software.get("cveDetails", []):
+                if detail.get("discoveryEvidence"):
+                    detail["discoveryEvidence"] = [
+                        source for source in detail["discoveryEvidence"]
+                        if str(source.get("provider", "")).casefold() != "cvedetails"
+                    ]
             software.setdefault(
                 "cvePipeline",
                 {
@@ -684,9 +700,7 @@ class UnifiedReportGenerator:
             "deviceId": str(endpoint.get("deviceId", "UNKNOWN")),
             "displayName": display_name,
             "identity": {
-                "computerName": device.get("computerName") or device.get("hostname"),
-                "hostName": device.get("hostName") or device.get("hostname"),
-                "fqdn": device.get("fqdn"),
+                "computerName": display_name,
                 "domainOrWorkgroup": (
                     device.get("domainOrWorkgroup")
                     or device.get("domain")
@@ -933,8 +947,16 @@ def _aggregate_cve(
         kev_state = "PARTIAL" if checks else "NOT_EVALUATED"
     if kev_ids and kev_state == "NOT_EVALUATED":
         kev_state = "PARTIAL"
-    kev_scope = {"state": kev_state, "checked": sum(check.get("checked", 0) for check in checks),
-                 "eligible": sum(check.get("eligible", 0) for check in checks)}
+    checked = sum(check.get("checked", 0) for check in checks)
+    eligible_checks = sum(check.get("eligible", 0) for check in checks)
+    catalogue_complete = (checked == eligible_checks and checked > 0 and all(
+        check.get("catalogueState", check.get("state")) == "COMPLETE" or (
+            "catalogueState" not in check and check.get("state") == "PARTIAL"
+            and check.get("revision") and check.get("checked") == check.get("eligible")
+        ) for check in checks
+    ))
+    kev_scope = {"state": kev_state, "catalogueComplete": catalogue_complete, "checked": checked,
+                 "eligible": eligible_checks}
     possible_ids -= confirmed_ids
     possible_critical_ids -= confirmed_ids
     summary_only_possible_ids -= confirmed_ids
@@ -1013,6 +1035,7 @@ def _aggregate_cve(
             for provider in endpoint.get("cveSummary", {}).get(
                 "providerCoverage", []
             )
+            if str(provider.get("provider", "")).casefold() != "cvedetails"
         ],
     }
 
@@ -2212,11 +2235,7 @@ def _limitation_scope_note(limitation: dict[str, Any]) -> str:
 def _endpoint_display_name(device: dict[str, Any]) -> str:
     """Resolve a real endpoint name without promoting a technical hash."""
 
-    for key in ("computerName", "hostName", "hostname", "fqdn"):
-        value = str(device.get(key, "")).strip()
-        if value and not value.startswith("id-"):
-            return value
-    return ""
+    return short_computer_name(device)
 
 
 def _setting_value(
@@ -2494,7 +2513,17 @@ def _software_security_overview(endpoints, exposure, plan, findings):
             row["endpoints"][endpoint["displayName"]] = endpoint["anchorId"]
             row["installations"][anchor] = {"endpoint": endpoint["displayName"], "anchor": anchor,
                 "architecture": software.get("architecture"), "scope": software.get("scope"),
-                "lifecycle": state, "coverage": coverage}
+                "lifecycle": state, "coverage": coverage,
+                "confirmed": any(detail.get("matchStatus") in {"AFFECTED", "CONFIRMED"}
+                                 and detail.get("sourceResolution", {}).get("status") != "SOURCE_CONFLICT"
+                                 for detail in software.get("cveDetails", [])),
+                "evaluatedZero": software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
+                    and software.get("cvePipeline", {}).get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
+                    and software.get("cvePipeline", {}).get("eligibilityStatus") == "ELIGIBLE"
+                    and software.get("cvePipeline", {}).get("productMappingStatus") == "SUCCESS"
+                    and software.get("cvePipeline", {}).get("versionEvaluationStatus") == "SUCCESS"
+                    and not software.get("cveDetails"),
+            }
             for action in actions[anchor]:
                 row["actions"][action["anchorId"]] = action
 
@@ -2505,11 +2534,13 @@ def _software_security_overview(endpoints, exposure, plan, findings):
         row["different"] = len(row["endpoints"]) != len(endpoints) or versions_by_family[identity[:2]] > 1
         row["unsupported"] = "OUT_OF_SUPPORT" in row["lifecycle"]
         row["lifecycle"] = sorted({labels.get(state, "Lifecycle not evaluated") for state in row["lifecycle"]})
-        row["cveStatus"] = _software_cve_status({
-            "cveEvaluationStates": {state if state in {"PARTIAL", "COMPLETED"} else "NOT_EVALUATED"
-                                    for state in row["coverage"]},
-            "confirmedCves": row["confirmed"], "possibleCves": row["possible"],
-        })
+        row["cveStatus"] = None
+        if row["confirmed"]:
+            row["cveStatus"] = f"{row['confirmed']} confirmed"
+        elif not row["possible"] and row["coverage"] == {"COMPLETED"} and all(
+            item["evaluatedZero"] for item in row["installations"].values()
+        ):
+            row["cveStatus"] = "No known vulnerabilities found"
         row["coverage"] = sorted(row["coverage"])
         row["installations"] = sorted(row["installations"].values(), key=lambda item: (item["endpoint"], item["anchor"]))
         row["actions"] = [{"anchor": action["anchorId"], "label": {"CVE_UPDATE": "Update or mitigate",

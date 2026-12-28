@@ -15,7 +15,11 @@ _VERSION_PART_RE = re.compile(r"\d+")
 _NUMERIC = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,12}){0,3}")
 _CPYTHON = re.compile(r"(3\.[0-9]{1,2}\.[0-9]{1,2})(?:(a|b|rc)([0-9]{1,2}))?")
 _MSI = re.compile(r"(3\.[0-9]{1,2})\.([0-9]{3,5})(?:\.0)?")
-_PYTHON_TITLE = re.compile(r"Python (3\.[0-9]{1,2}\.[0-9]{1,2}(?:(?:a|b|rc)[0-9]{1,2})?)(?: Core Interpreter)?(?: \((?:32-bit|64-bit|ARM64)\))?", re.I)
+_PYTHON_TITLE = re.compile(
+    r"Python (3\.[0-9]{1,2}\.[0-9]{1,2}(?:(?:a|b|rc)[0-9]{1,2})?)"
+    r"(?: (Core Interpreter|Documentation|Executables|Development Libraries|Standard Library|Test Suite|Tcl/Tk Support|pip Bootstrap))?"
+    r"(?: \((32-bit|64-bit|ARM64)\))?", re.I)
+_PUTTY_TITLE = re.compile(r"PuTTY release (0\.\d{2,3})(?: \((?:32|64)-bit\))?", re.I)
 _SEMVER = re.compile(r"((?:0|[1-9][0-9]{0,11})(?:\.(?:0|[1-9][0-9]{0,11})){2})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 _OPENSSL = re.compile(r"(1\.[0-9]{1,3}\.[0-9]{1,3})([a-z]{0,4})")
 _JAVA8_TITLE = re.compile(r"Java 8(?: Update ([1-9][0-9]{0,4}))?(?: \((?:32|64)-bit\))?", re.I)
@@ -43,6 +47,11 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
 
     if not version:
         return VersionEvidence(version, None, "numeric", "DISPLAY_VERSION", "VERSION_UNAVAILABLE")
+    if vendor.casefold() == "simon tatham" and (putty := _PUTTY_TITLE.fullmatch(product)):
+        release = putty[1]
+        if version in {release, release + ".0", release + ".0.0"}:
+            return VersionEvidence(version, release, "numeric", "PUTTY_WINDOWS_RELEASE")
+        return VersionEvidence(version, None, "numeric", "PUTTY_WINDOWS_RELEASE", "VERSION_SOURCE_CONFLICT")
     if title := SDK_TITLE.fullmatch(product):
         release = title["release"]
         if vendor.casefold() in {"microsoft", "microsoft corporation"} and sdk_band(release) and version in {release, release + ".0"}:
@@ -97,6 +106,19 @@ def version_evidence(vendor: str, product: str, version: str) -> VersionEvidence
         return VersionEvidence(version, None, "java8-update", "ORACLE_JRE8_REGISTRATION",
                                "VERSION_SOURCE_CONFLICT" if title[1] and (registration or release) else "VERSION_SCHEME_UNSUPPORTED")
     return VersionEvidence(version, version, "numeric", "DISPLAY_VERSION")
+
+
+def python_registration(software):
+    """Return the identified CPython MSI role, never infer an installation from a title alone."""
+    title = _PYTHON_TITLE.fullmatch(software.product)
+    if (not title or software.vendor.casefold() != "python software foundation"
+            or not software.uninstall_key or software.source not in {"HKLM_UNINSTALL", "HKCU_UNINSTALL", "HKLM_WOW6432_UNINSTALL"}):
+        return None
+    version = installed_version_evidence(software)
+    arch = {"32-bit": "x86", "64-bit": "x64", "arm64": "arm64"}.get((title[3] or "").casefold())
+    if version.reason or not arch or arch != software.architecture:
+        return None
+    return title[2] or "Distribution"
 
 
 def installed_version_evidence(software) -> VersionEvidence:

@@ -24,7 +24,7 @@ from cve.advisory_import import github_records, msrc_records, osv_records
 from cve.discovery_identity import MSRC_FAMILIES, NUGET_RUNTIME_PACKAGES, PACKAGE_KEYS
 from software.ecosystem import CATALOG
 from cve.discovery_snapshot import MAX_INDEX_BYTES, SCHEMA, SNAPSHOT_DIRECTORY, SOURCE_FILES, load_snapshot
-from cve.vendor_advisory_import import cvedetails_records, euvd_records, nvidia_csaf_records, vendor_cna_records
+from cve.vendor_advisory_import import euvd_records, nvidia_csaf_records, vendor_cna_records
 from cve.vendor_identity import DELL_PRODUCTS, EUVD_FAMILIES, EUVD_QUERIES, NVIDIA_PRODUCTS
 from software.dotnet_releases import RUNTIME_COMPONENTS, stable_parts
 
@@ -270,42 +270,36 @@ def _archive_rows(args, as_of):
     with path.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != args.sha256.lower():
             raise ValueError("Source archive digest mismatch")
-    if args.provider == "CVEDETAILS":
-        if not args.authorized_export or path.stat().st_size > _BODY_LIMIT:
-            raise ValueError("An authorized CVEDetails export is required")
-        rows = list(cvedetails_records(json.loads(path.read_bytes())))
-        source = "https://www.cvedetails.com/documentation/apis"
-    else:
-        if not args.revision or not re.fullmatch(r"[a-f0-9]{40}", args.revision):
-            raise ValueError("A pinned upstream archive revision is required")
-        dell = args.provider == "DELL_DSA"
-        project = "CVEProject/cvelistV5" if dell else "NVIDIA/product-security"
-        source = f"https://github.com/{project}/tree/{args.revision}"
-        rows = []
-        total_bytes, count = 0, 0
-        with tarfile.open(path, "r|gz") as archive:
-            for member in archive:
-                total_bytes += member.size
-                count += 1
-                if total_bytes > 5 * 1024**3 or count > 680000:
-                    raise ValueError("Source archive exceeds member limits")
-                relative = member.name.partition("/")[2]
-                matched = (re.fullmatch(r"cves/20[0-9]{2}/[^/]+/CVE-[0-9-]+\.json", relative) if dell else
-                           re.fullmatch(r"20[0-9]{2}/[0-9]+/(?:CVE-[0-9-]+|[0-9]+)\.json", relative))
-                if not member.isfile() or not matched:
-                    continue
-                if member.size > 32 * 1024 * 1024:
-                    raise ValueError("Vendor advisory exceeds member limit")
-                with archive.extractfile(member) as file:
-                    raw = file.read()
-                if dell and b"c550e75a-17ff-4988-97f0-544cde3820fe" not in raw:
-                    continue
-                document = json.loads(raw)
-                link = f"https://github.com/{project}/blob/{args.revision}/{relative}"
-                if "cveMetadata" in document:
-                    rows.extend(vendor_cna_records(document, args.provider, link))
-                elif not dell:
-                    rows.extend(nvidia_csaf_records(document, link))
+    if not args.revision or not re.fullmatch(r"[a-f0-9]{40}", args.revision):
+        raise ValueError("A pinned upstream archive revision is required")
+    dell = args.provider == "DELL_DSA"
+    project = "CVEProject/cvelistV5" if dell else "NVIDIA/product-security"
+    source = f"https://github.com/{project}/tree/{args.revision}"
+    rows = []
+    total_bytes, count = 0, 0
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            total_bytes += member.size
+            count += 1
+            if total_bytes > 5 * 1024**3 or count > 680000:
+                raise ValueError("Source archive exceeds member limits")
+            relative = member.name.partition("/")[2]
+            matched = (re.fullmatch(r"cves/20[0-9]{2}/[^/]+/CVE-[0-9-]+\.json", relative) if dell else
+                       re.fullmatch(r"20[0-9]{2}/[0-9]+/(?:CVE-[0-9-]+|[0-9]+)\.json", relative))
+            if not member.isfile() or not matched:
+                continue
+            if member.size > 32 * 1024 * 1024:
+                raise ValueError("Vendor advisory exceeds member limit")
+            with archive.extractfile(member) as file:
+                raw = file.read()
+            if dell and b"c550e75a-17ff-4988-97f0-544cde3820fe" not in raw:
+                continue
+            document = json.loads(raw)
+            link = f"https://github.com/{project}/blob/{args.revision}/{relative}"
+            if "cveMetadata" in document:
+                rows.extend(vendor_cna_records(document, args.provider, link))
+            elif not dell:
+                rows.extend(nvidia_csaf_records(document, link))
     upstream = [{"url": source, "sha256": args.sha256.lower(), "params": None,
                  "retrievedAt": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()}]
     scope = {"source": source}
@@ -331,7 +325,7 @@ def _archive_rows(args, as_of):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", required=True, choices=("MSRC", "OSV", "GITHUB_ADVISORY", "DOTNET_RELEASES",
-        "ENISA_EUVD", "DELL_DSA", "NVIDIA_BULLETINS", "CVEDETAILS"))
+        "ENISA_EUVD", "DELL_DSA", "NVIDIA_BULLETINS"))
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=SNAPSHOT_DIRECTORY)
     parser.add_argument("--offline", action="store_true", help="Use previously frozen public responses")
@@ -341,15 +335,12 @@ def main():
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--revision")
     parser.add_argument("--sha256")
-    parser.add_argument("--authorized-export", action="store_true", help="Confirm the CVEDetails data licence permits this local use")
     args = parser.parse_args()
     if args.offline and not args.as_of:
         parser.error("--offline requires the original snapshot time in --as-of")
     as_of = args.as_of or datetime.now(timezone.utc)
     if not as_of.tzinfo:
         parser.error("--as-of must include the UTC offset")
-    if args.provider == "CVEDETAILS" and args.output.resolve() == SNAPSHOT_DIRECTORY.resolve():
-        parser.error("CVEDetails exports require a separate assessor-managed snapshot directory")
     result = build_index(args, PublicInputs(args.cache, args.offline), as_of)
     if result is not None:
         print(json.dumps(result))
@@ -368,13 +359,15 @@ def build_index(args, inputs, as_of):
     elif provider == "ENISA_EUVD":
         rows, manifest, scope = _euvd(inputs)
         keys = EUVD_FAMILIES
-    elif provider in {"DELL_DSA", "NVIDIA_BULLETINS", "CVEDETAILS"}:
+    elif provider in {"DELL_DSA", "NVIDIA_BULLETINS"}:
         rows, manifest, scope = _archive_rows(args, as_of)
-        keys = (DELL_PRODUCTS.values() if provider == "DELL_DSA" else NVIDIA_PRODUCTS.values() if provider == "NVIDIA_BULLETINS" else {"nodejs", "vscode", "edge"})
-    else:
+        keys = DELL_PRODUCTS.values() if provider == "DELL_DSA" else NVIDIA_PRODUCTS.values()
+    elif provider in {"OSV", "GITHUB_ADVISORY"}:
         expand = not getattr(args, "nuget_only", False)
         rows, manifest, scope = (_osv if provider == "OSV" else _github)(inputs, expand)
         keys = scope["packages"] if provider == "OSV" else PACKAGE_KEYS if expand else NUGET_RUNTIME_PACKAGES
+    else:
+        raise ValueError("Unsupported public advisory provider")
     products = {key: [] for key in sorted(keys)}
     for key, row in sorted(rows):
         products[key[0]].append(row)

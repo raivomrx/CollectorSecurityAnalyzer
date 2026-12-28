@@ -95,6 +95,7 @@ class CollectionPrivacyPolicy:
     """Control privacy-sensitive endpoint evidence collection."""
 
     include_hostname: bool = False
+    include_computer_name: bool = True
     hash_username: bool = True
     hash_tenant_id: bool = True
     include_ip_addresses: bool = False
@@ -112,6 +113,7 @@ class CollectionPrivacyPolicy:
 
         return cls(
             include_hostname=bool(data.get("includeHostname", False)),
+            include_computer_name=data.get("includeComputerName", False) is True,
             hash_username=bool(data.get("hashUsername", True)),
             hash_tenant_id=bool(data.get("hashTenantId", True)),
             include_ip_addresses=bool(data.get("includeIpAddresses", False)),
@@ -141,6 +143,7 @@ class CollectionPrivacyPolicy:
 
         return {
             "includeHostname": self.include_hostname,
+            "includeComputerName": self.include_computer_name,
             "hashUsername": self.hash_username,
             "hashTenantId": self.hash_tenant_id,
             "includeIpAddresses": self.include_ip_addresses,
@@ -296,7 +299,7 @@ class EndpointAnalysis:
     findings: list[dict[str, Any]]
     report_path: str | None
     evidence_set_digest: str
-    analysis_engine_version: str = "CSA-5.7.1.1"
+    analysis_engine_version: str = "CSA-5.7.1.2"
     cve_analysis_status: str = "NOT_PERFORMED"
     cve_summary: dict[str, Any] = field(default_factory=dict)
 

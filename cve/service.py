@@ -210,6 +210,11 @@ class CveService:
                         AnalysisControl(cancel_event, min(deadline, time.monotonic() + 2)),
                     )
                     discovery_seconds += time.perf_counter() - discovery_started
+                    if any(lookup.get("applicabilityScopeComplete") is True
+                           and lookup["status"] in {"COMPLETE", "EMPTY"} for lookup in discovered.lookups):
+                        evaluation.product_mapping_status = "SUCCESS"
+                        evaluation.mapping_source = "SCOPED_PRODUCT_INDEX"
+                        continue
                     if discovered.identity and discovered.identity.family in CATALOG:
                         _mark_terminal_failure(evaluation, stage="PRODUCT_MAPPING",
                                                reason="Explicit ecosystem package uses a public package advisory index",
@@ -219,9 +224,18 @@ class CveService:
                 if isinstance(self.client,NvdClient):
                     self.client.product_deadline = min(deadline, time.monotonic() + self.client.product_deadline_seconds)
                     self.client._check_cancelled()
-                if software.normalization_trace.get("packageIdentity", {}).get("role") == "DESKTOP_BUNDLE":
+                if (software.vendor.casefold().startswith("realtek")
+                        and software.product.casefold().startswith("realtek ")
+                        and any(word in software.product.casefold() for word in ("driver", "card reader"))):
                     _mark_terminal_failure(evaluation, stage="PRODUCT_SCOPE",
-                        reason="Installer registration; assess its observed runtime and host payloads separately",
+                        reason="The driver needs an exact device and OEM release branch",
+                        reason_code=CveTerminalReason.NO_AUTHORITATIVE_MAPPING)
+                    products_without_cpe += 1
+                    continue
+                if (software.normalization_trace.get("packageIdentity", {}).get("role") == "DESKTOP_BUNDLE"
+                        or software.component_scope.get("relation") == "CPYTHON_MSI_RELEASE_SET"):
+                    _mark_terminal_failure(evaluation, stage="PRODUCT_SCOPE",
+                        reason="Installer registration; assess its observed runtime and components separately",
                         reason_code=CveTerminalReason.UNSUPPORTED_COMPONENT)
                     products_without_cpe += 1
                     continue
@@ -616,8 +630,8 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
     evaluation.discovery_trace["productDiscovery"] = {
         "identified": evaluation.product_mapping_status == "SUCCESS" or bool(discovered and discovered.identity),
         "family": discovered.identity.family if discovered and discovered.identity else None,
-        "nvdTerminalStatus": original_terminal,
-        "nvdMapped": evaluation.product_mapping_status == "SUCCESS",
+        "nvdTerminalStatus": "NOT_EVALUATED" if evaluation.mapping_source == "SCOPED_PRODUCT_INDEX" else original_terminal,
+        "nvdMapped": evaluation.product_mapping_status == "SUCCESS" and evaluation.mapping_source != "SCOPED_PRODUCT_INDEX",
         "lookups": lookups,
     }
     rows = merge_assessments(nvd, discovered.rows if discovered else [], rejected)
@@ -629,22 +643,44 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
     evaluation.discovery_trace["productDiscovery"]["resolvedRelationships"] = sum(
         row.applicability in {ApplicabilityStatus.AFFECTED, ApplicabilityStatus.NOT_AFFECTED} for row in relevant
     )
-    if not rows and not nvd:
-        return rows
-    completed_sources = {lookup["provider"] for lookup in lookups if lookup["status"] == "COMPLETE"}
-    alternate = discovered and (
-        any(lookup["status"] in {"COMPLETE", "EMPTY"} and lookup.get("applicabilityScopeComplete") is True
-            for lookup in discovered.lookups)
-        or any(row.cve.source_identifier in completed_sources and row.applicability == ApplicabilityStatus.AFFECTED
-               for row in discovered.rows)
+    alternate = discovered and any(
+        lookup["status"] in {"COMPLETE", "EMPTY"} and lookup.get("applicabilityScopeComplete") is True
+        for lookup in discovered.lookups
     )
-    complete_lookup = status in {"COMPLETE", "EMPTY"} or alternate
+    exact_empty = (status == "EMPTY" and evaluation.discovery_trace.get("providerQueryMode") == "INSTALLED_VERSION"
+                   and evaluation.discovery_trace.get("installedVersionCatalogued") is True
+                   and evaluation.discovery_trace.get("catalogState") in {"FRESH", "SYNCHRONIZED"})
+    if not rows and not nvd and not alternate and not exact_empty:
+        return rows
+    # A single exclusion from a family search cannot establish a clean release.
+    scoped_nvd = status == "COMPLETE" and (
+        len(nvd) > 1 or evaluation.discovery_trace.get("providerQueryMode") == "INSTALLED_VERSION"
+        or any(row.applicability == ApplicabilityStatus.AFFECTED for row in nvd)
+    )
+    complete_lookup = scoped_nvd or alternate or exact_empty
     prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
     _complete_evaluation(evaluation, rows, strict=True)
+    if (alternate or exact_empty) and not rows and not cancelled:
+        evaluation.version_evaluation_status = "SUCCESS"
+        evaluation.terminal_status = "COMPLETED"
+        evaluation.terminal_reason_code = "EVALUATION_COMPLETED"
+        evaluation.cve_result_status = "NO_KNOWN_VULNERABILITIES"
     if cancelled or not complete_lookup:
         evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason = prior
-        if prior[0] == "COMPLETED":
+        if prior[0] == "COMPLETED" or evaluation.confirmed_cves or evaluation.possible_cves:
             evaluation.terminal_status = "PARTIAL"
+        if prior[0] == "COMPLETED":
+            evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
+            evaluation.failure_stage = "PRODUCT_SCOPE"
+            evaluation.failure_reason = "An isolated exclusion does not establish release coverage"
+        elif not cancelled and status == "NOT_ATTEMPTED" and evaluation.confirmed_cves and not evaluation.possible_cves:
+            evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
+            evaluation.failure_reason = "The advisory proves this finding but lacks full release coverage"
+        elif not cancelled and status == "NOT_ATTEMPTED" and evaluation.possible_cves and not evaluation.confirmed_cves:
+            evaluation.terminal_reason_code = next(row.reason_code for row in rows
+                                                   if row.applicability == ApplicabilityStatus.POSSIBLY_AFFECTED)
+            evaluation.failure_stage = "VERSION_EVALUATION"
+            evaluation.failure_reason = "The candidate requires additional applicability evidence"
         evaluation.version_evaluation_status = "PARTIAL"
         if evaluation.cve_result_status == "NO_KNOWN_VULNERABILITIES":
             evaluation.cve_result_status = "NOT_EVALUATED"
