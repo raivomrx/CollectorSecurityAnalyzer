@@ -648,12 +648,16 @@ class CveEngineTests(unittest.TestCase):
                 from cve.cpe_resolver import CpeResolution
                 cpe = _cpe()
                 cpe.cpe_name = "cpe:2.3:a:google:chrome:144.0.7559.60:*:*:*:*:*:*:*"
-                return CpeResolution(cpe, 1, "SUCCESS", trace={"installedVersionCatalogued": True})
+                return CpeResolution(cpe, 1, "SUCCESS", trace={
+                    "installedVersionCatalogued": True, "catalogState": "FRESH", "selectedCandidate": cpe.cpe_name,
+                    "catalogProvenance": {"source": "NVD_CPE_API", "sourceVersion": "2.0"},
+                })
 
         summary = CveService(
             client=Client(), resolver=Resolver()
         ).scan_inventory(
             SoftwareInventory(products=[_software()], product_count=1),
+            raw_data={"OS": "Windows 11"},
             progress_callback=progress.append,
         )
 
@@ -671,12 +675,12 @@ class CveEngineTests(unittest.TestCase):
         evaluation = summary.product_evaluations[0]
         self.assertEqual(evaluation.product_mapping_status, "SUCCESS")
         self.assertEqual(evaluation.provider_query_status, "SUCCESS")
-        self.assertEqual(evaluation.version_evaluation_status, "PARTIAL")
+        self.assertEqual(evaluation.version_evaluation_status, "SUCCESS")
         self.assertEqual(
             evaluation.cve_result_status,
-            "NOT_EVALUATED",
+            "NO_KNOWN_VULNERABILITIES",
         )
-        self.assertEqual(evaluation.terminal_reason_code, "NO_CVE_ROWS")
+        self.assertEqual(evaluation.terminal_reason_code, "EVALUATION_COMPLETED")
         self.assertIn(
             "QUERYING_PROVIDER",
             {item["phase"] for item in progress},

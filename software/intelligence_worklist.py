@@ -88,6 +88,10 @@ def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any
             scope = software.get("componentScope", {})
             display = software.get("displayName") or product
             owner, missing, next_step = _next_step(reason, version, display, scope)
+            driver = pipe.get("discoveryTrace", {}).get("driverScope", {})
+            if driver.get("oemModelObserved"):
+                missing = "Device ID and OEM driver branch"
+                next_step = "Match the recorded system model and driver version to its device-specific OEM advisory."
             candidates = [
                 {"cveId": item["cveId"], "reasonCode": item.get("applicabilityReasonCode") or reason,
                  "reason": item.get("matchRationale", ""),

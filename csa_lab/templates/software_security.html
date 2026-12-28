@@ -30,6 +30,14 @@
         {% for installation in item.installations %}<tr><td>{% if model.options.includeEndpointDetails %}<a href="#{{ installation.anchor }}">{{ installation.endpoint }}</a>{% else %}{{ installation.endpoint }}{% endif %}</td><td>{{ installation.architecture or "Unknown" }} · {{ installation.scope or "Unknown" }}</td><td>{{ installation.coverage|replace('_', ' ') }}</td><td>{{ installation.lifecycle|replace('_', ' ') }}</td></tr>{% endfor %}
         </tbody></table>
       </details>
+      {% for installation in item.installations if installation.evaluatedZero %}
+        {% set proof = installation.releaseCoverage %}
+        <p>{{ installation.endpoint }} · {{ proof.provider }} · {{ proof.version }} · {{ proof.platform }}
+          {% if proof.architecture %} · {{ proof.architecture }}{% endif %}
+          {% if proof.provider == "NVD" %} · {{ proof.cpe }} · {{ proof.checkedAt }}
+          {% else %} · {{ proof.revision }} · {{ proof.snapshotAt }}{% endif %}
+        </p>
+      {% endfor %}
       {% if item.cves %}<div class="cve-detail-grid">{% for cve in item.cves if cve.applicability == "CONFIRMED" %}<article class="cve-detail">
         <h4><a href="{{ cve.recordUrl }}">{{ cve.cveId }}</a></h4>
         <p><span class="severity severity-{{ cve.severity|lower }}">{{ cve.severity }}</span> CVSS {{ cve.cvss if cve.cvss is not none else "Unknown" }}{% if cve.knownExploited %} · <a href="{{ cve.cisaUrl }}">CISA KEV</a>{% endif %}</p>
@@ -77,6 +85,7 @@
         {% if gap.candidates %}<details><summary>{{ gap.candidates|length }} candidates</summary>
         {% for candidate in gap.candidates %}<p><a href="https://www.cve.org/CVERecord?id={{ candidate.cveId }}">{{ candidate.cveId }}</a> · {{ candidate.reasonCode }}. {{ candidate.reason }}
           {% for source in candidate.sources %}<br>{{ source.provider }} {{ source.revision|default("") }} {{ source.snapshotAt|default("") }} · {{ source.state }}{% endfor %}
+          {% for source in candidate.sourceResolution.get("sourceEvidence", []) %}<br>{{ source.provider }} {{ source.version or "" }} {{ source.recordUpdatedAt or "" }} · {{ candidate.sourceResolution.get("cnaRationale", "") }}{% endfor %}
           {% if candidate.sourceResolution.get("status") == "SOURCE_CONFLICT" %}<br>Source conflict. {{ candidate.sourceResolution.get("rationale", "") }}{% endif %}</p>{% endfor %}
         </details>{% endif %}
       </td><td>{{ gap.owner }}</td><td>{{ gap.nextAction }}</td></tr>

@@ -7,6 +7,7 @@
     "validated": true,
     "observedPublisher": "Simon Tatham",
     "requiredVersionSource": "PUTTY_WINDOWS_RELEASE",
+      "catalogQuery": "PuTTY",
     "requiredOS": "windows",
     "validation_source": "https://nvd.nist.gov/vuln/detail/CVE-2026-4115"
   },

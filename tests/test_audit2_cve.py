@@ -180,7 +180,7 @@ class Audit2CveTests(TestCase):
         home, lab = [CveService(client=FrozenNvd(), resolver=FrozenResolver()).scan_inventory(
             fixture_inventory(row["software"]), {"OS": row["os"]}) for row in FIXTURE["endpoints"]]
         self.assertEqual([home.eligible_products, lab.eligible_products], [3, 3])
-        self.assertEqual([home.evaluated_products, lab.evaluated_products], [1, 2])
+        self.assertEqual([home.evaluated_products, lab.evaluated_products], [1, 0])
         self.assertEqual([home.confirmed_vulnerabilities, lab.confirmed_vulnerabilities], [1, 0])
         self.assertEqual([item.reason_code for item in home.assessments], ["VERSION_MATCH", "VERSION_INCOMPARABLE"])
         self.assertEqual([item.reason_code for item in lab.assessments], ["VERSION_OUTSIDE_RANGE", "PLATFORM_MISMATCH_CONFIRMED"])

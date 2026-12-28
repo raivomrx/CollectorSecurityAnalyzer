@@ -166,9 +166,9 @@ class Sprint54IdentityTests(unittest.TestCase):
         self.assertEqual(by_name["Microsoft Edge WebView2 Runtime"]["displayVersion"], "152.0.4191.66")
         self.assertEqual(by_name["Microsoft Edge WebView2 Runtime"]["cveEvaluationStatus"], "NOT_EVALUATED")
         self.assertEqual(by_name["CCleaner Update Helper"]["cveEvaluationStatus"], "NOT_EVALUATED")
-        self.assertEqual(by_name["Audacity"]["cveEvaluationStatus"], "NO_KNOWN_VULNERABILITIES")
+        self.assertEqual(by_name["Audacity"]["cveEvaluationStatus"], "NOT_EVALUATED")
         self.assertIn(":audacityteam:audacity:", by_name["Audacity"]["cpe"])
-        self.assertEqual(by_name["Audacity"]["cvePipeline"]["terminalStatus"], "COMPLETED")
+        self.assertEqual(by_name["Audacity"]["cvePipeline"]["terminalStatus"], "PARTIAL")
         self.assertEqual(len(_software_matrix([{"displayName": "HOME", "softwareResults": rows}])["rows"]), 4)
 
     def test_ambiguity_and_rejections_are_auditable(self):

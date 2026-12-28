@@ -15,6 +15,7 @@ from typing import Any
 
 from cve.client import NvdClient
 from cve.environment import OS_KEYS, architecture_identity, os_identity, platform_matches, read_environment
+from cve.exceptions import NvdRequestError
 from cve.models import CpeCandidate, CpeMatchStatus
 from software.models import SoftwareProduct
 from software.version import VersionEvidence, compare_applicability_versions, installed_version_evidence, python_registration
@@ -114,14 +115,17 @@ class CpeResolver:
                 local.source,
             )
             self.metrics["localIdentityMappingHits"] += 1
+            mapping = self.mappings[f"{software.normalized_vendor}|{software.normalized_product}".casefold()]
             resolution = CpeResolution(local, 1, "SUCCESS", trace={
                 "rawVendor": software.vendor, "displayName": software.product,
                 "installedVersion": software.version, "normalizedVendor": software.normalized_vendor,
                 "normalizedProduct": software.normalized_product, "normalization": software.normalization_trace,
                 "queries": [], "candidateCount": 1, "selectedCandidate": local.cpe_name,
                 "confidence": local.confidence, "terminalStatus": "SUCCESS", "mappingSource": "LOCAL_MAPPING",
-                "mappingEvidence": self.mappings[f"{software.normalized_vendor}|{software.normalized_product}".casefold()].get("validation_source"),
+                "mappingEvidence": mapping.get("validation_source"),
             })
+            if mapping.get("catalogQuery") and self.client is not None:
+                resolution = self._resolve_local_release(resolution, installed, mapping["catalogQuery"])
             self._resolution_cache[cache_key] = resolution
             return resolution
 
@@ -248,6 +252,29 @@ class CpeResolver:
         resolution = CpeResolution(best, len(ranked), "SUCCESS", trace=trace)
         self._resolution_cache[cache_key] = resolution
         return resolution
+
+    def _resolve_local_release(self, resolution, installed, query):
+        """Use a reviewed family binding to look up its exact public release."""
+        candidate, trace = resolution.candidate, resolution.trace
+        expected = replace_cpe23_version(candidate.cpe_name, installed.interpreted)
+        if not expected:
+            return resolution
+        attempt = {"query": query, "status": "ATTEMPTED"}
+        trace["queries"].append(attempt)
+        try:
+            rows = self.client.get_cpes({"keywordSearch": query})
+        except NvdRequestError:
+            # A family lookup can still establish positive findings.
+            attempt["status"] = "FAILED"
+            return resolution
+        attempt.update(status="SUCCESS", candidateCount=len(rows))
+        if not any(row.get("cpe", {}).get("cpeName") == expected
+                   and row["cpe"].get("deprecated") is False for row in rows):
+            return resolution
+        trace.update(selectedCandidate=expected, installedVersionCatalogued=True,
+                     catalogState="SYNCHRONIZED",
+                     catalogProvenance={"source": "NVD_CPE_API", "sourceVersion": "2.0"})
+        return replace(resolution, candidate=replace(candidate, cpe_name=expected, version=installed.interpreted))
 
     def _resolve_local(self, software: SoftwareProduct, operating_system=None) -> CpeCandidate | None:
         """Resolve using local audited mappings."""

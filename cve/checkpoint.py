@@ -13,7 +13,7 @@ from cve.models import (CveAssessment,CveRecord,CpeCandidate,CveScanSummary,CveP
 from software.models import SoftwareProduct
 
 
-CHECKPOINT_SCHEMA = 6
+CHECKPOINT_SCHEMA = 7
 
 
 def encode(value):

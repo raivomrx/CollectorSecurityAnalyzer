@@ -12,7 +12,7 @@ from typing import Any
 
 from cve.applicability import evaluate_applicability_result
 from cve.client import NvdClient
-from cve.cpe_resolver import CpeResolver, parse_cpe23_components, replace_cpe23_version
+from cve.cpe_resolver import CpeResolver, replace_cpe23_version
 from cve.control import AnalysisControl
 from cve.discovery import ProductDiscovery, merge_assessments
 from cve.environment import OS_KEYS, read_environment
@@ -28,6 +28,7 @@ from cve.models import (
     CveScanSummary,
 )
 from cve.parser import parse_cve_items
+from cve.release_coverage import nvd_release_scope
 from software.identity import installation_key as _product_key
 from software.ecosystem import CATALOG
 from software.models import SoftwareInventory, SoftwareProduct
@@ -227,8 +228,15 @@ class CveService:
                 if (software.vendor.casefold().startswith("realtek")
                         and software.product.casefold().startswith("realtek ")
                         and any(word in software.product.casefold() for word in ("driver", "card reader"))):
+                    hardware = (raw_data or {}).get("hardware") or {}
+                    model_known = bool(hardware.get("manufacturer") and hardware.get("model"))
+                    evaluation.discovery_trace["driverScope"] = {
+                        "oemModelObserved": model_known, "driverVersion": software.version,
+                        "component": software.product, "branchVerified": False,
+                    }
                     _mark_terminal_failure(evaluation, stage="PRODUCT_SCOPE",
-                        reason="The driver needs an exact device and OEM release branch",
+                        reason="Match the observed OEM model to the device and driver branch" if model_known
+                        else "The driver needs an exact device and OEM release branch",
                         reason_code=CveTerminalReason.NO_AUTHORITATIVE_MAPPING)
                     products_without_cpe += 1
                     continue
@@ -331,14 +339,12 @@ class CveService:
                     current_product=software.product,
                     current_version=software.version,
                 )
-                parsed_cpe = parse_cpe23_components(cpe.cpe_name)
-                catalogued_version = bool(parsed_cpe and parsed_cpe.update == "*"
-                    and evaluation.discovery_trace.get("installedVersionCatalogued") is True
-                    and evaluation.discovery_trace.get("catalogState") != "STALE"
-                    and compare_applicability_versions(version.interpreted, parsed_cpe.version, version.scheme).order == 0)
-                if catalogued_version:
+                scope = nvd_release_scope(software, version, cpe, evaluation.discovery_trace,
+                                          read_environment(raw_data, OS_KEYS))
+                if scope:
                     query = {"cpeName": cpe.cpe_name}
                     evaluation.discovery_trace["providerQueryMode"] = "INSTALLED_VERSION"
+                    evaluation.discovery_trace["releaseCoverage"] = scope
                 else:
                     query = {"virtualMatchString": replace_cpe23_version(cpe.cpe_name, "*") or cpe.cpe_name}
                     evaluation.discovery_trace["providerQueryMode"] = "FAMILY_RANGE"
@@ -391,10 +397,6 @@ class CveService:
                         evaluation.cve_result_status = "NOT_EVALUATED"
                     errors.append(CveScanError(product_key, "PROVIDER_QUERY", reason, True))
                 applicability_seconds += time.perf_counter() - applicability_started
-                if evaluation.terminal_status == "COMPLETED" and self.discovery is None:
-                    assessment_rows[product_key] = {
-                        (row.cve.cve_id, row.applicability): row for row in nvd_assessments
-                    }
             except CveScanCancelled as error:
                 _mark_terminal_failure(evaluation,stage="PROVIDER_QUERY",reason="Analysis cancelled; retry incomplete product",
                     reason_code=CveTerminalReason.ANALYSIS_CANCELLED,terminal_status="PARTIAL",retryable=True)
@@ -432,10 +434,10 @@ class CveService:
                     )
                 )
             finally:
-                if self.discovery is not None:
-                    rows = _reconcile_discovery(evaluation, nvd_assessments, discovered, self.discovery.rejected,
-                                                previous_rows, cancelled=cancellation is not None)
-                    assessment_rows[product_key] = {(row.cve.cve_id, row.applicability): row for row in rows}
+                rows = _reconcile_discovery(evaluation, nvd_assessments, discovered,
+                                            self.discovery.rejected if self.discovery else set(),
+                                            previous_rows, cancelled=cancellation is not None)
+                assessment_rows[product_key] = {(row.cve.cve_id, row.applicability): row for row in rows}
                 if evaluation.terminal_status == "COMPLETED":
                     evaluated_products += 1
                     evaluation.discovery_trace["checkpointCompletedAt"] = time.time()
@@ -643,24 +645,32 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
     evaluation.discovery_trace["productDiscovery"]["resolvedRelationships"] = sum(
         row.applicability in {ApplicabilityStatus.AFFECTED, ApplicabilityStatus.NOT_AFFECTED} for row in relevant
     )
-    alternate = discovered and any(
-        lookup["status"] in {"COMPLETE", "EMPTY"} and lookup.get("applicabilityScopeComplete") is True
-        for lookup in discovered.lookups
-    )
-    exact_empty = (status == "EMPTY" and evaluation.discovery_trace.get("providerQueryMode") == "INSTALLED_VERSION"
-                   and evaluation.discovery_trace.get("installedVersionCatalogued") is True
-                   and evaluation.discovery_trace.get("catalogState") in {"FRESH", "SYNCHRONIZED"})
-    if not rows and not nvd and not alternate and not exact_empty:
+    alternate = next((lookup for lookup in lookups if lookup["status"] in {"COMPLETE", "EMPTY"}
+                      and lookup.get("applicabilityScopeComplete") is True), None)
+    trace = evaluation.discovery_trace
+    scoped_nvd = (status in {"COMPLETE", "EMPTY"} and trace.get("providerQueryMode") == "INSTALLED_VERSION"
+                  and trace.get("releaseCoverage", {}).get("provider") == "NVD"
+                  and trace.get("installedVersionCatalogued") is True
+                  and trace.get("catalogState") in {"FRESH", "SYNCHRONIZED"}
+                  and (not nvd or any(row.reason_code != "PRODUCT_MISMATCH_CONFIRMED" for row in nvd)))
+    if not rows and not nvd and not alternate and not scoped_nvd:
         return rows
-    # A single exclusion from a family search cannot establish a clean release.
-    scoped_nvd = status == "COMPLETE" and (
-        len(nvd) > 1 or evaluation.discovery_trace.get("providerQueryMode") == "INSTALLED_VERSION"
-        or any(row.applicability == ApplicabilityStatus.AFFECTED for row in nvd)
-    )
-    complete_lookup = scoped_nvd or alternate or exact_empty
+    if alternate and discovered.identity:
+        identity = discovered.identity
+        trace["releaseCoverage"] = {
+            "provider": alternate["provider"], "family": identity.family,
+            "version": identity.version.interpreted, "platform": identity.operating_system,
+            "rawVersion": evaluation.version,
+            "architecture": identity.architecture, "package": identity.package,
+            "revision": alternate["revision"], "snapshotAt": alternate["snapshotAt"],
+        }
+    # A direct affected match proves that finding. Absence requires independent
+    # release coverage regardless of how many unrelated records were excluded.
+    complete_lookup = scoped_nvd or alternate or (
+        status == "COMPLETE" and any(row.applicability == ApplicabilityStatus.AFFECTED for row in nvd))
     prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
     _complete_evaluation(evaluation, rows, strict=True)
-    if (alternate or exact_empty) and not rows and not cancelled:
+    if (alternate or scoped_nvd) and not rows and not cancelled:
         evaluation.version_evaluation_status = "SUCCESS"
         evaluation.terminal_status = "COMPLETED"
         evaluation.terminal_reason_code = "EVALUATION_COMPLETED"
@@ -672,7 +682,7 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
         if prior[0] == "COMPLETED":
             evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
             evaluation.failure_stage = "PRODUCT_SCOPE"
-            evaluation.failure_reason = "An isolated exclusion does not establish release coverage"
+            evaluation.failure_reason = "The family query did not establish coverage for this installed release"
         elif not cancelled and status == "NOT_ATTEMPTED" and evaluation.confirmed_cves and not evaluation.possible_cves:
             evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
             evaluation.failure_reason = "The advisory proves this finding but lacks full release coverage"

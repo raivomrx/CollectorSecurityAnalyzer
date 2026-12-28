@@ -14,6 +14,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from cve.status import normalize_metadata, aggregate_statuses, kev_display
 from cve.prioritization import kev_priority_basis
+from cve.release_coverage import has_zero_evidence
 from csa_console.integrity import verify_recorded_evidence
 from csa_console.endpoint_names import endpoint_labels as device_labels, short_computer_name
 from csa_console.audit import ConsoleAuditLog
@@ -656,7 +657,19 @@ class UnifiedReportGenerator:
         software_results = list(
             endpoint.get("cveSummary", {}).get("softwareResults", [])
         )
+        unverified_zeros = set()
         for software in software_results:
+            pipe = software.get("cvePipeline", {})
+            if (software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
+                    and pipe.get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
+                    and not has_zero_evidence(software)):
+                # Preserve the stored evidence, but omit unsupported legacy
+                # conclusions from the regenerated report and coverage totals.
+                unverified_zeros.add(pipe.get("productKey"))
+                pipe.update(terminalStatus="PARTIAL", terminalReasonCode="ADVISORY_VERSION_SCOPE_UNAVAILABLE",
+                            versionEvaluationStatus="PARTIAL", cveResultStatus="NOT_EVALUATED",
+                            failureStage="PRODUCT_SCOPE", failureReason="Release coverage requires a new check")
+                software.update(cveEvaluationStatus="NOT_EVALUATED", securityStatus="CVE not evaluated")
             for detail in software.get("cveDetails", []):
                 if detail.get("discoveryEvidence"):
                     detail["discoveryEvidence"] = [
@@ -694,7 +707,17 @@ class UnifiedReportGenerator:
         software_intelligence = _software_intelligence_coverage(
             software_results
         )
-        cve_metadata = normalize_metadata(endpoint.get("cveSummary", {}),
+        raw_summary = endpoint.get("cveSummary", {})
+        if unverified_zeros:
+            raw_summary = {**raw_summary, "coverageComplete": False,
+                           "successfullyEvaluatedProducts": software_intelligence["cveEvaluated"],
+                           "productEvaluations": [
+                               dict(item, terminalStatus="PARTIAL", cveResultStatus="NOT_EVALUATED",
+                                    terminalReasonCode="ADVISORY_VERSION_SCOPE_UNAVAILABLE")
+                               if item.get("productKey") in unverified_zeros else item
+                               for item in raw_summary.get("productEvaluations", [])
+                           ]}
+        cve_metadata = normalize_metadata(raw_summary,
             evidence.get("softwareCollection", {}).get("status", "NOT_EVALUATED"), endpoint.get("cveAnalysisStatus", "NOT_PERFORMED"))
         return {
             "deviceId": str(endpoint.get("deviceId", "UNKNOWN")),
@@ -2517,12 +2540,8 @@ def _software_security_overview(endpoints, exposure, plan, findings):
                 "confirmed": any(detail.get("matchStatus") in {"AFFECTED", "CONFIRMED"}
                                  and detail.get("sourceResolution", {}).get("status") != "SOURCE_CONFLICT"
                                  for detail in software.get("cveDetails", [])),
-                "evaluatedZero": software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
-                    and software.get("cvePipeline", {}).get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
-                    and software.get("cvePipeline", {}).get("eligibilityStatus") == "ELIGIBLE"
-                    and software.get("cvePipeline", {}).get("productMappingStatus") == "SUCCESS"
-                    and software.get("cvePipeline", {}).get("versionEvaluationStatus") == "SUCCESS"
-                    and not software.get("cveDetails"),
+                "evaluatedZero": has_zero_evidence(software),
+                "releaseCoverage": software.get("cvePipeline", {}).get("discoveryTrace", {}).get("releaseCoverage"),
             }
             for action in actions[anchor]:
                 row["actions"][action["anchorId"]] = action

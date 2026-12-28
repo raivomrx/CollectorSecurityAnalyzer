@@ -15,6 +15,7 @@ from cve.models import (
     CveRecord,
 )
 from cve.service import _complete_evaluation
+from cve.cpe_resolver import build_cpe23
 from software.models import (
     LifecycleResult, LifecycleStatus, SoftwareInventory, SoftwareProduct,
 )
@@ -65,6 +66,15 @@ def analyzed_product(
     if terminal in {"COMPLETED", "PARTIAL"}:
         pipeline.product_mapping_status = "SUCCESS"
         pipeline.provider_query_status = "SUCCESS"
+        if matches == ("NOT_AFFECTED",):
+            pipeline.cpe = build_cpe23("a", "fixture", name, product.version)
+            pipeline.discovery_trace = {
+                "providerQueryMode": "INSTALLED_VERSION", "catalogState": "FRESH",
+                "installedVersionCatalogued": True, "selectedCandidate": pipeline.cpe,
+                "releaseCoverage": {"provider": "NVD", "queryMode": "INSTALLED_VERSION",
+                    "cpe": pipeline.cpe, "version": product.version, "platform": "Windows 11",
+                    "catalogState": "FRESH", "checkedAt": "2026-12-01T10:00:00Z"},
+            }
         # The production service derives version, result and terminal stages.
         _complete_evaluation(pipeline, assessments, strict=False)
         assert pipeline.terminal_status == terminal

@@ -73,6 +73,22 @@ class ReleaseScopeTests(unittest.TestCase):
         different = self.inventory(rows[0], {**rows[1], "installDate": "20261202"})
         self.assertFalse(any(item.component_scope.get("parentInstallationKey") for item in different.products))
 
+    def test_putty_uses_only_the_matching_active_catalogue_release(self):
+        products = self.inventory(_registration("PuTTY release 0.83 (64-bit)", "Simon Tatham", "0.83.0.0"))
+        name = "cpe:2.3:a:putty:putty:0.83:*:*:*:*:*:*:*"
+        for deprecated in (False, True):
+            provider = Mock(metrics={})
+            provider.get_cpes.return_value = [{"cpe": {"cpeName": name, "deprecated": deprecated}}]
+            provider.get_cves.return_value = []
+            scan = CveService(client=provider, resolver=CpeResolver(provider)).scan_inventory(products, _OS)
+            provider.get_cpes.assert_called_once_with({"keywordSearch": "PuTTY"})
+            if deprecated:
+                self.assertEqual(scan.evaluated_products, 0)
+                self.assertIn("virtualMatchString", provider.get_cves.call_args.args[0])
+            else:
+                provider.get_cves.assert_called_once_with({"cpeName": name})
+                self.assertEqual(scan.evaluated_products, 1)
+
     def test_oem_drivers_are_independent_and_missing_branch_is_not_clean(self):
         products = self.inventory(*[
             _registration("Realtek " + title, "Realtek Semiconductor Corp.", "1.0", uninstallKey=title)
@@ -97,6 +113,23 @@ class ReleaseScopeTests(unittest.TestCase):
                                  source_identifier="secure@microsoft.com",
                                  affected=[{"source": "secure@microsoft.com", "affectedData": [entry]}])
                 self.assertEqual(evaluate_applicability_result(product, cpe, record, _OS).status, expected)
+
+    def test_only_microsoft_cna_can_interpret_its_custom_numeric_release(self):
+        from cve.enrichment_models import SourceEnrichment, SourceType
+        from cve.providers.cve_program import parse_cna_affected
+
+        product, = self.inventory(_registration()).products
+        base = replace(_assessment(), software=product, operating_system="Windows 11",
+                       applicability=Status.NOT_EVALUATED, reason_code="CPE_VERSION_NA")
+        for issuer, bound, expected in (("microsoft", "1.121.0", Status.AFFECTED),
+                                        ("other", "1.121.0", Status.NOT_EVALUATED),
+                                        ("microsoft", "publication", Status.NOT_EVALUATED)):
+            advisory = _affected(platforms=["Windows"])
+            advisory["versions"][0].update(versionType="custom", lessThan=bound)
+            source = SourceEnrichment(cve_id=base.cve.cve_id, source=SourceType.CVE_PROGRAM,
+                                      provider_short_name=issuer, affected=parse_cna_affected([advisory]))
+            result = VulnerabilityEnrichmentService([])._enrich_assessment(base, [source])
+            self.assertEqual(result.cna_applicability, expected)
 
     def test_historical_releases_exclude_disjoint_versions_only(self):
         for vendor, product, title, issuer, suffix in (
@@ -124,7 +157,7 @@ class ReleaseScopeTests(unittest.TestCase):
         excluded = replace(_assessment(), applicability=Status.NOT_AFFECTED, reason_code="VERSION_OUTSIDE_RANGE")
         for rows, scope, expected in (([excluded], "FAMILY_RANGE", "NOT_EVALUATED"),
                                       ([], "FAMILY_RANGE", "NOT_EVALUATED"),
-                                      ([], "INSTALLED_VERSION", "NO_KNOWN_VULNERABILITIES")):
+                                      ([], "INSTALLED_VERSION", "NOT_EVALUATED")):
             evaluation = CveProductEvaluation(
                 product_key="test", display_name="Test", version="1.0", normalization_status="NORMALIZED",
                 normalization_confidence=100, eligibility_status="ELIGIBLE", product_mapping_status="SUCCESS",

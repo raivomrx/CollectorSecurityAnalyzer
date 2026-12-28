@@ -226,7 +226,13 @@ class VulnerabilityEnrichmentService:
         kev = _first_kev(source_enrichments)
         ssvc = _first_ssvc(source_enrichments)
         cna_affected = [
-            affected
+            replace(affected, version_type="numeric")
+            if (enrichment.source == SourceType.CVE_PROGRAM
+                and (enrichment.provider_short_name or "").casefold() == "microsoft"
+                and (affected.vendor or "").casefold() == "microsoft"
+                and affected.product in {"Visual Studio Code", "OneDrive for Windows", "Microsoft OneDrive"}
+                and affected.version_type == "custom")
+            else affected
             for enrichment in source_enrichments if not enrichment.warnings
             for affected in enrichment.affected
             if affected.source == SourceType.CNA

@@ -16,7 +16,7 @@ from collector_schema.loader import _parse_setting
 from compliance.enums import EvidenceResult
 from compliance.evidence.finding_evidence import FindingEvidenceExtractor
 from compliance.loader import load_framework
-from cve.cpe_resolver import CpeResolver
+from cve.cpe_resolver import CpeResolver, replace_cpe23_version
 from cve.service import CveService
 from evidence.registry import WindowsEvidenceRegistry
 from knowledge.repository import KnowledgeRepository
@@ -29,6 +29,18 @@ from tests.test_sprint561_reporting import build_review_fixture
 
 ROOT=Path(__file__).resolve().parents[1]
 
+class FixtureResolver(CpeResolver):
+    """Provide an explicitly catalogued Chrome release for the coverage contract."""
+    def resolve_with_trace(self, software, raw_data=None):
+        result = super().resolve_with_trace(software, raw_data)
+        if result.candidate and software.product == "Google Chrome":
+            result.candidate.cpe_name = replace_cpe23_version(result.candidate.cpe_name, software.version)
+            result.trace.update(installedVersionCatalogued=True, catalogState="FRESH",
+                                selectedCandidate=result.candidate.cpe_name,
+                                catalogProvenance={"source": "NVD_CPE_API", "sourceVersion": "2.0"})
+        return result
+
+
 class DeterministicProvider:
     def get_cpes(self, params):
         return []
@@ -36,10 +48,9 @@ class DeterministicProvider:
         query = params.get('cpeName') or params.get('virtualMatchString', '')
         if ':google:chrome:' not in query:
             return []
-        # A complete family lookup, rather than one isolated exclusion.
-        return [{'cve': {'id': f'CVE-2099-{99990 + patch}', 'configurations': [{'nodes': [{'cpeMatch': [{
-            'criteria': f'cpe:2.3:a:google:chrome:120.0.0.{patch}:*:*:*:*:*:*:*', 'vulnerable': True,
-        }]}]}]}} for patch in (1, 2)]
+        return [{'cve': {'id': 'CVE-2099-99999', 'configurations': [{'nodes': [{'cpeMatch': [{
+            'criteria': 'cpe:2.3:a:google:chrome:120.0.0.1:*:*:*:*:*:*:*', 'vulnerable': True,
+        }]}]}]}}]
 
 
 def cve_context(unknown=False, collection='SUCCESS'):
@@ -50,8 +61,8 @@ def cve_context(unknown=False, collection='SUCCESS'):
             normalized_vendor='Synthetic',normalized_product='Synthetic Unmapped Product',normalized_version='1.0',confidence=100))
     inventory=SoftwareInventory(products=products,product_count=len(products),collection_status=collection)
     provider=DeterministicProvider()
-    context=AnalysisContext(raw_data={},software_inventory=inventory)
-    context.cve_summary=CveService(client=provider,resolver=CpeResolver(client=provider)).scan_inventory(inventory)
+    context=AnalysisContext(raw_data={"OS": "Windows 11"},software_inventory=inventory)
+    context.cve_summary=CveService(client=provider,resolver=FixtureResolver(client=provider)).scan_inventory(inventory,context.raw_data)
     return context
 
 
@@ -217,7 +228,7 @@ class AuditEndToEndTests(Sprint5TestCase):
             def scan_inventory(self, *args, **kwargs):
                 summary=super().scan_inventory(*args, **kwargs)
                 return summary if scan_completed else replace(summary,scan_complete=False)
-        with mock.patch('analyzer.NvdClient',Provider), mock.patch('analyzer.NvdCache',side_effect=lambda:NvdCache(self.storage.root/'fake-cve.db')), \
+        with mock.patch('analyzer.NvdClient',Provider), mock.patch('analyzer.CpeResolver',FixtureResolver), mock.patch('analyzer.NvdCache',side_effect=lambda:NvdCache(self.storage.root/'fake-cve.db')), \
                 mock.patch('analyzer._run_cve_enrichment',return_value=None), mock.patch('analyzer.CveService',Service):
             result=pipeline.retry_analysis(self.assessment.assessment_id,submission,run_cve=True)
         return result
