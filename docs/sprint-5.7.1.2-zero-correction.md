@@ -61,4 +61,8 @@ Three synthetic Windows registrations reproduced the target product versions wit
 
 ## Acceptance boundary
 
+All seven GitHub Actions workflows passed for build commit `9123395049bbd09b5edc604836a559ae463db396`. The [Windows Collector run](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52313582242) passed 775 Python and 121 Pester tests. The local Windows suite passed the same counts with zero skips. The [Linux report run](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52313582284) ran 775 tests with 78 platform skips. The earlier 86-product request-budget fixture lacked an operating system. The corrected test supplies Windows 11 evidence and verifies that all 86 requests use exact CPEs.
+
+The [corrected pilot ZIP](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52313582174/artifacts/18058136654) matched the GitHub archive digest. The executable's product and file versions are 5.7.1.2. Windows reports `NotSigned`. The verified SHA-256 of `CSA-Lab-Setup.exe` is `2cd9471c15d4ad9c82da9eeaba29fa165419375c1bf86fddfd6e659142632b3a`.
+
 The original two-device LAB-TEST packets have pseudonyms. The project manager's physical acceptance requires fresh submissions in a new assessment, one EXE and one Quick Run, and CVE analysis of both. The controlled source checks above cover the regression and public lookup behavior. The full two-device timing comparison remains open. The change preserves the evidence schema, Collector transport and trust controls. Only code, synthetic tests and aggregate evidence are included in Git.
