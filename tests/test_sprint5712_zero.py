@@ -32,7 +32,7 @@ class FixtureNvd:
         for index in range(self.count):
             family = "other" if self.reason == "PRODUCT_MISMATCH_CONFIRMED" else "audacity"
             version = "3.7.6"
-            if self.reason == "MIXED":
+            if self.reason in {"MIXED", "CONFIRMED"}:
                 version = "3.7.7" if index == 0 else "-"
             criteria = build_cpe23("a", "audacityteam", family, version)
             records.append({"cve": {"id": f"CVE-2099-{12340 + index}", "configurations": [
@@ -43,7 +43,7 @@ class FixtureNvd:
 
 class ZeroResultTests(Sprint5TestCase):
     def scan(self, source, os_data=_OS, *, discovery=True):
-        source.cache = NvdCache(self.storage.root / "nvd.sqlite")
+        source.cache = NvdCache(self.storage.root / f"nvd-{source.exact}.sqlite")
         inventory = build_inventory([_registration("Audacity 3.7.7", "Audacity Team", "3.7.7")],
                                     self.storage.root / "unknown.log")
         resolver = CpeResolver(client=source)
@@ -86,7 +86,7 @@ class ZeroResultTests(Sprint5TestCase):
                 html = self.render(result, f"SUB-{reason}-{count}")
                 self.assertNotIn('data-label="CVE status">No known vulnerabilities found', html)
                 self.assertIn("Audacity", html.split('id="technical-worklist"')[1])
-                self.assertIn("CSA team", html.split('id="technical-worklist"')[1])
+                self.assertIn(">CSA</td>", html.split('id="technical-worklist"')[1])
 
     def test_exact_fresh_windows_release_can_prove_zero(self):
         source = FixtureNvd(0, "EMPTY", exact=True)
@@ -110,6 +110,44 @@ class ZeroResultTests(Sprint5TestCase):
         self.assertEqual(model["cve"]["successfullyEvaluatedProducts"], 0)
         self.assertFalse(model["cve"]["coverageComplete"])
 
+    def test_confirmed_family_hit_needs_release_coverage(self):
+        self.check_confirmed_coverage(exact=False)
+
+    def test_confirmed_release_hit_completes_coverage(self):
+        self.check_confirmed_coverage(exact=True)
+
+    def check_confirmed_coverage(self, *, exact):
+        source = FixtureNvd(1, "CONFIRMED", exact=exact)
+        result = self.scan(source)
+        expected = "COMPLETED" if exact else "PARTIAL"
+        row, = result["softwareResults"]
+        self.assertEqual(row["cvePipeline"]["terminalStatus"], expected)
+        self.assertEqual(result["successfullyEvaluatedProducts"], int(exact))
+        self.assertEqual(result["confirmedCveIds"], ["CVE-2099-12340"])
+        self.assertEqual(len(source.queries), 1)
+        self.assertIn("cpeName" if exact else "virtualMatchString", source.queries[0])
+        html = self.render(result)
+        self.assertIn('data-label="CVE status">1 confirmed', html)
+        self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2099-12340", html)
+        worklist = html.split('id="technical-worklist"')[1].split("</table>", 1)[0]
+        self.assertEqual("Audacity" in worklist, not exact)
+        if not exact:
+            self.assertIn(">CSA</td>", worklist)
+            self.assertEqual(self.scan(source, discovery=False)["successfullyEvaluatedProducts"], 0)
+
+    def test_legacy_family_positive_keeps_the_finding_but_loses_full_coverage(self):
+        result = self.scan(FixtureNvd(1, "CONFIRMED", exact=True))
+        trace = result["softwareResults"][0]["cvePipeline"]["discoveryTrace"]
+        # A stored exact CPE is insufficient if the actual request covered only the family.
+        trace["providerQueryMode"] = "FAMILY_RANGE"
+        html = self.render(result)
+        self.assertIn('data-label="CVE status">1 confirmed', html)
+        self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2099-12340", html)
+        self.assertIn("Audacity", html.split('id="technical-worklist"')[1])
+        model = UnifiedReportGenerator(self.storage).build_model(self.assessment.assessment_id)
+        self.assertEqual(model["cve"]["successfullyEvaluatedProducts"], 0)
+        self.assertFalse(model["cve"]["coverageComplete"])
+
     def test_positive_with_unresolved_candidate_keeps_id_and_reference(self):
         result = self.scan(FixtureNvd(2, "MIXED"))
         html = self.render(result)
@@ -123,3 +161,9 @@ class ZeroResultTests(Sprint5TestCase):
         for result in (failed, unknown):
             self.assertEqual(result["successfullyEvaluatedProducts"], 0)
             self.assertEqual(result["softwareResults"][0]["cveEvaluationStatus"], "NOT_EVALUATED")
+
+    def test_confirmed_hit_with_missing_platform_stays_partial(self):
+        result = self.scan(FixtureNvd(1, "CONFIRMED", exact=True), {})
+        self.assertEqual(result["confirmedCveIds"], ["CVE-2099-12340"])
+        self.assertEqual(result["successfullyEvaluatedProducts"], 0)
+        self.assertEqual(result["softwareResults"][0]["cvePipeline"]["terminalStatus"], "PARTIAL")

@@ -23,11 +23,14 @@
 <body>
 <a class="skip-link" href="#main">Skip to report</a>
 <header class="report-header" id="top">
-  <div>
-    <p class="product-name">Collector Security Analyzer (CSA)</p>
-    <h1>{{ model.assessment.name }}</h1>
-    <p>{{ model.assessment.organization or "Security assessment" }}{% if model.assessment.referenceNumber %} &middot; {{ model.assessment.referenceNumber }}{% endif %}</p>
-    <p class="classification">{{ model.dataClassification }}</p>
+  <div class="report-identity">
+    <span class="csa-logo" aria-hidden="true"></span>
+    <div>
+      <p class="product-name">Collector Security Analyzer (CSA)</p>
+      <h1>{{ model.assessment.name }}</h1>
+      <p>{{ model.assessment.organization or "Security assessment" }}{% if model.assessment.referenceNumber %} &middot; {{ model.assessment.referenceNumber }}{% endif %}</p>
+      <p class="classification">{{ model.dataClassification }}</p>
+    </div>
   </div>
   <div class="header-actions no-print">
     <div class="report-search-panel" role="search">
@@ -69,14 +72,40 @@
 <main id="main">
   <section id="executive" class="report-section">
     <div class="section-heading"><p>01</p><h2>Executive Summary</h2></div>
-    <p class="lead">{{ model.assessment.description or "This report presents evidence-backed security results for the assessed Windows endpoints." }}</p>
+    {% if model.assessment.description %}<p class="lead">{{ model.assessment.description }}</p>{% endif %}
+    {% if model.priorityActions %}
+    <h3>Priority actions for {{ model.scope.endpointsAssessed }} assessed {{ "computer" if model.scope.endpointsAssessed == 1 else "computers" }}</h3>
+    <ol class="priority-actions">
+      {% for action in model.priorityActions %}
+      <li>
+        <div><strong>{{ action.priority }} · {{ action.owner }}</strong> · {{ action.priorityBasis }}</div>
+        <div>
+          {% for target in action.targets %}
+          <div><a href="#{{ target.anchor }}">{{ target.endpoint }}</a> · {{ target.software }} {{ target.version }}</div>
+          {% else %}
+          {% for endpoint in action.affectedEndpointLinks %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+          {% endfor %}
+        </div>
+        <div>{{ action.action }} <a href="#{{ action.anchorId }}" aria-label="Details for {{ action.action }}">Details</a></div>
+      </li>
+      {% endfor %}
+    </ol>
+    <a href="#remediation">View all {{ model.remediationPlan|length }} actions</a>
+    {% endif %}
+    <p class="coverage-summary" aria-describedby="software-evaluation-help">
+      {% if model.cve.eligibleSoftwareInstances %}
+      CSA fully checked {{ model.cve.evaluatedSoftwareInstances }} of {{ model.cve.eligibleSoftwareInstances }} eligible software installations for known vulnerabilities{% if not model.cve.coverageComplete %} and needs more evidence for the remaining checks{% endif %}.
+      {% elif model.cve.status in ["NOT_PERFORMED", "NOT_EVALUATED"] %}CSA has yet to check this software for known vulnerabilities.
+      {% else %}CSA found no eligible software installations to check for known vulnerabilities.{% endif %}
+      <a href="#software-evaluation-help">Coverage details</a>
+    </p>
     <div class="summary-grid primary-metrics">
       <div class="metric"><span>Overall security risk</span><strong class="risk-{{ model.risk.rating|lower }}">{{ model.risk.rating }}</strong><small>Evidence-backed assessment rating</small></div>
       <a class="metric metric-link" href="#comparison"><span>Endpoints assessed</span><strong>{{ model.scope.endpointsAssessed }}{% if model.assessment.expectedEndpoints %} / {{ model.assessment.expectedEndpoints }}{% endif %}</strong><small>{% if model.assessment.expectedEndpoints %}{{ model.scope.endpointsAssessed }} of {{ model.assessment.expectedEndpoints }} planned endpoints assessed{% else %}View endpoints{% endif %}</small></a>
       <a class="metric metric-link" href="#priority"><span>Critical / High findings</span><strong>{{ model.risk.criticalFindings }} / {{ model.risk.highFindings }}</strong><small>View priority findings</small></a>
       <a class="metric metric-link" href="#cve"><span>Identified CVEs for review</span><strong{% if not model.cve.evaluated %} class="metric-state"{% endif %}>{{ model.cve.primaryDisplay }}</strong><small>{{ model.cve.affectedOrReviewInstallations }} installations with CVE review or remediation</small></a>
       <a class="metric metric-link" href="#cve"><span>Known Exploited Vulnerabilities</span><strong>{{ model.cve.kevDisplay }}</strong><small>CISA Known Exploited Vulnerabilities (KEV)</small></a>
-      <div class="metric" title="Share of expected passive evidence available for the core assessment."><span>Core passive evidence coverage</span><strong>{{ "%.1f"|format(model.coverage.corePassiveCoverage) }}%</strong><small>Expected passive control evidence available. CVE evaluation completeness is measured separately below.</small></div>
+      <div class="metric" title="Share of expected passive evidence available for the core assessment."><span>Core passive evidence coverage</span><strong>{{ "%.1f"|format(model.coverage.corePassiveCoverage) }}%</strong><small>Expected passive control evidence available. See the software checks above.</small></div>
     </div>
     <div class="summary-grid secondary-metrics">
       <a class="metric compact metric-link" href="#comparison">
@@ -147,7 +176,7 @@
     </tbody></table></div>{% else %}<p>No assessed endpoint requires antivirus follow-up.</p>{% endif %}
     <div class="table-scroll"><table class="sortable endpoint-overview">
       <thead><tr><th>Endpoint</th><th>User</th><th>OS</th><th>Endpoint risk</th><th>Security findings</th><th>Control results</th><th>CVEs</th><th>BitLocker</th><th>TPM</th><th>Malware protection</th><th>Firewall</th><th>Coverage</th><th>Details</th></tr></thead>
-      <tbody>{% for endpoint in model.endpoints %}<tr class="searchable" data-kind="endpoint" data-endpoint="{{ endpoint.displayName }}">
+      <tbody>{% for endpoint in model.endpoints %}<tr class="searchable" data-kind="endpoint" data-endpoint="{{ endpoint.displayName }}"{% if not model.options.includeEndpointDetails %} id="{{ endpoint.anchorId }}"{% endif %}>
         <td><a href="#{{ endpoint.anchorId }}">{{ endpoint.displayName }}</a></td><td>{{ endpoint.primaryUser }}</td><td>{{ endpoint.identity.operatingSystem.get("name", "Unknown") }}</td>
         <td><span class="severity severity-{{ endpoint.risk.rating|lower }}">{{ endpoint.risk.rating }}</span></td><td>{{ endpoint.securityFindingCount }}</td><td>{{ endpoint.controlResultCount }}</td>
         <td>{% set reviewed = endpoint.cveSummary.get("identifiedCvesForReview", endpoint.cveSummary.get("uniqueCves", 0)) %}{% if reviewed or endpoint.cveAnalysisStatus == "COMPLETE" %}{{ reviewed }} for review{% endif %}{% if endpoint.cveAnalysisStatus != "COMPLETE" %}{% if reviewed %}<br>{% endif %}Not fully evaluated{% endif %}</td>
@@ -195,17 +224,13 @@
   </details>
 
   <details id="cve" class="report-section collapsible-section" open>
-    <summary aria-expanded="true"><span class="section-heading"><span class="section-number">06</span><h2>Software Security</h2></span><span class="section-summary">{{ model.cve.primaryDisplay }} &middot; {{ model.softwareVulnerabilityEvaluation.ratio }} fully evaluated</span><span class="section-chevron" aria-hidden="true"></span></summary><div class="section-content">
+    <summary aria-expanded="true"><span class="section-heading"><span class="section-number">06</span><h2>Software Security</h2></span><span class="section-summary">{{ model.cve.primaryDisplay }}</span><span class="section-chevron" aria-hidden="true"></span></summary><div class="section-content">
     <div class="summary-grid cve-metrics">
       <div class="metric"><span>Installations with CVE actions</span><strong>{{ model.cve.affectedOrReviewInstallations }}</strong></div>
       <div class="metric"><span>Critical CVEs with established exposure</span><strong>{{ model.cve.confirmedCriticalCves }}</strong></div>
       <div class="metric"><span>CVEs listed in CISA KEV</span><strong>{{ model.cve.kevDisplay }}</strong><small>{% if model.cve.kevCheck.eligible %}CISA comparison {{ model.cve.kevCheck.checked }} of {{ model.cve.kevCheck.eligible }} available candidate checks{% endif %}</small></div>
-      <a class="metric metric-link" href="#software-evaluation-help" aria-describedby="software-evaluation-help"><span>Strict complete assessment</span><strong>{{ model.cve.evaluatedSoftwareInstances }} / {{ model.cve.eligibleSoftwareInstances }}</strong><small>Eligible installations in the declared source scope</small></a>
+      <a class="metric metric-link" href="#software-evaluation-help" aria-describedby="software-evaluation-help"><span>Software coverage</span><strong>{{ model.cve.evaluatedSoftwareInstances }} / {{ model.cve.eligibleSoftwareInstances }}</strong><small>View coverage details</small></a>
     </div>
-    <p><strong>Endpoint installations eligible:</strong> {{ model.cve.cveEligibleProducts }} &middot; <strong>Eligible instances evaluated:</strong> {{ model.cve.successfullyEvaluatedProducts }} &middot; <strong>Eligible instances not evaluated:</strong> {{ model.cve.notEvaluatedProducts }}</p>
-    {% if model.cve.kevCheck.checked %}<p>{% if model.cve.kevCheck.catalogueComplete %}The CISA catalogue comparison completed for all identified candidate CVE IDs.{% else %}The CISA catalogue comparison checked {{ model.cve.kevCheck.checked }} of {{ model.cve.kevCheck.eligible }} candidate CVE IDs.{% endif %} The overall software assessment is {{ "complete" if model.cve.coverageComplete else "partial" }} with {{ model.cve.evaluatedSoftwareInstances }} of {{ model.cve.eligibleSoftwareInstances }} eligible installations fully evaluated.</p>{% endif %}
-    <p class="notice{% if not model.cve.coverageComplete %} warning{% endif %}">{% if not model.cve.coverageComplete %}<strong>CVE analysis not fully evaluated.</strong> {% endif %}{{ model.cve.coverageStatement }}</p>
-    {% if model.cve.summaryOnlyEndpointCount %}<p class="notice warning"><strong>Mixed CVE evidence generations:</strong> aggregate CVE counts include legacy summary-only evidence from {{ model.cve.summaryOnlyEndpointCount }} endpoint(s). Product-level rows are shown only where detailed software/CVE relationships are available. Evidence provenance is retained in the report model.</p>{% endif %}
     {% include "software_security.html" %}
     <details><summary>Technical CVE counts and scope</summary><p>{{ model.cve.confirmedProductCveRelationships }} affected software-version/CVE relationships &middot; {{ model.cve.possibleProductCveRelationships }} installation–CVE relationships requiring applicability review.</p>
     {% set bridge = model.cveCoverageBridge %}
@@ -225,11 +250,18 @@
       </tbody></table>
     </details>
     {% endif %}
+    <details id="software-evaluation-help" tabindex="0">
+      <summary>Software checks and coverage details</summary>
+    <p><strong>Endpoint installations eligible:</strong> {{ model.cve.cveEligibleProducts }} &middot; <strong>Eligible instances evaluated:</strong> {{ model.cve.successfullyEvaluatedProducts }} &middot; <strong>Eligible instances not evaluated:</strong> {{ model.cve.notEvaluatedProducts }}</p>
+    {% if model.cve.kevCheck.checked %}<p>{% if model.cve.kevCheck.catalogueComplete %}The CISA catalogue comparison completed for all identified candidate CVE IDs.{% else %}The CISA catalogue comparison checked {{ model.cve.kevCheck.checked }} of {{ model.cve.kevCheck.eligible }} candidate CVE IDs.{% endif %} The overall software assessment is {{ "complete" if model.cve.coverageComplete else "partial" }} with {{ model.cve.evaluatedSoftwareInstances }} of {{ model.cve.eligibleSoftwareInstances }} eligible installations fully evaluated.</p>{% endif %}
+    <p class="notice{% if not model.cve.coverageComplete %} warning{% endif %}">{% if not model.cve.coverageComplete %}<strong>CVE analysis not fully evaluated.</strong> {% endif %}{{ model.cve.coverageStatement }}</p>
+    {% if model.cve.summaryOnlyEndpointCount %}<p class="notice warning"><strong>Mixed CVE evidence generations:</strong> aggregate CVE counts include legacy summary-only evidence from {{ model.cve.summaryOnlyEndpointCount }} endpoint(s). Product-level rows are shown only where detailed software/CVE relationships are available. Evidence provenance is retained in the report model.</p>{% endif %}
     <p class="notice{% if not model.cve.coverageComplete %} warning{% endif %}"><strong>Software vulnerability assessment {{ model.cve.status|replace("_", " ") }}</strong>. {{ model.softwareVulnerabilityEvaluation.notFullyEvaluatedInstances }}/{{ model.softwareVulnerabilityEvaluation.eligibleInstances }} eligible instances incomplete. {{ model.cve.coverageStatement }}</p>
-    <p id="software-evaluation-help" tabindex="0" class="notice">{{ model.softwareVulnerabilityEvaluation.explanation }} {{ model.softwareVulnerabilityEvaluation.limitation }}</p>
+    <p class="notice">{{ model.softwareVulnerabilityEvaluation.explanation }} {{ model.softwareVulnerabilityEvaluation.limitation }}</p>
     {% if model.intelligenceWorklist %}<h3>Top unresolved vulnerability-intelligence gaps</h3><table><thead><tr><th>Software family</th><th>Eligible instances</th><th>Endpoints</th><th>Evaluation limitations</th></tr></thead><tbody>{% for item in model.intelligenceWorklist[:8] %}<tr><td>{{ item.canonicalProduct }}</td><td>{{ item.eligibleInstanceCount }}</td><td>{{ item.endpointCount }}</td><td>{% for reason, count in item.terminalReasons.items() %}{{ reason|replace("_", " ") }} ({{ count }}){% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}</tbody></table>{% endif %}
     {% if not model.softwareIntelligence.lifecycleEvaluated %}<p class="notice warning"><strong>Software lifecycle NOT EVALUATED.</strong> No software instance has a completed lifecycle assessment.</p>{% endif %}<details class="explainability"><summary>Software vulnerability assessment scope</summary><dl class="details-grid"><div><dt>Discovered installation records</dt><dd>{{ model.softwareIntelligence.softwareRecordsDiscovered }}</dd></div><div><dt>Software products discovered (endpoint installations)</dt><dd>{{ model.softwareIntelligence.endpointProductInstances }}</dd></div><div><dt>Reliably identified</dt><dd>{{ model.softwareIntelligence.identifiedForSecurityAnalysis }}</dd></div><div><dt>CVE-eligible instances</dt><dd>{{ model.softwareIntelligence.cveEligible }}</dd></div><div><dt>Fully evaluated eligible instances</dt><dd>{{ model.softwareIntelligence.cveEvaluated }}</dd></div><div><dt>Eligible PARTIAL</dt><dd>{{ model.softwareIntelligence.cveEligiblePartial }}</dd></div><div><dt>Eligible NOT EVALUATED</dt><dd>{{ model.softwareIntelligence.cveEligibleNotEvaluated }}</dd></div><div><dt>Eligible provider failures</dt><dd>{{ model.softwareIntelligence.cveEligibleFailed }}</dd></div><div><dt>Noneligible / unsupported components</dt><dd>{{ model.softwareIntelligence.nonEligibleOrUnsupported }}</dd></div><div><dt>All-software records not completed</dt><dd>{{ model.softwareIntelligence.allSoftwareNotCompleted }} of {{ model.softwareIntelligence.endpointProductInstances }} endpoint installations</dd></div><div><dt>Confirmed vulnerable products</dt><dd>{{ model.softwareIntelligence.confirmedVulnerableProducts }} unique product/version identities</dd></div><div><dt>Confirmed CVEs</dt><dd>{{ model.softwareIntelligence.confirmedCves }}</dd></div><div><dt>Lifecycle evaluated</dt><dd>{{ model.softwareIntelligence.lifecycleEvaluated }}</dd></div><div><dt>Software not yet fully identified for vulnerability analysis</dt><dd>{{ model.softwareIntelligence.unknownOrUnmapped }}</dd></div><div><dt>Fleet-unique product/version identities</dt><dd>{{ model.softwareIntelligence.uniqueProductVersions }}</dd></div><div><dt>{{ model.softwareVulnerabilityEvaluation.label }}</dt><dd>{{ model.softwareVulnerabilityEvaluation.ratio }} ({{ model.softwareVulnerabilityEvaluation.percent|cve_percent }})</dd></div></dl><p class="muted">Installation records, endpoint installations and fleet-unique identities are different counting units. Eligible incomplete counts exclude noneligible components; all-software incomplete counts include them.</p>{% if model.softwareIntelligence.terminalReasonWorklist %}<details><summary>Analyst terminal-reason worklist</summary><table><thead><tr><th>Reason</th><th>Product</th><th>Version</th><th>Endpoint instances</th><th>Retryable</th></tr></thead><tbody>{% for item in model.softwareIntelligence.terminalReasonWorklist %}<tr><td>{{ item.reasonCode|replace("_", " ") }}</td><td>{{ item.product }}</td><td>{{ item.version }}</td><td>{{ item.endpointCount }}</td><td>{{ "Yes" if item.retryable else "No" }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}</details>
     {% if model.cve.providerCoverage %}<details><summary>Provider coverage details</summary><table><thead><tr><th>Endpoint</th><th>Provider</th><th>Provider health</th><th>Vulnerability-evaluation coverage</th><th>Records</th><th>Stale cache</th></tr></thead><tbody>{% for item in model.cve.providerCoverage %}<tr><td>{{ item.endpoint }}</td><td>{{ item.provider }}</td><td>{{ item.status }}</td><td>{{ item.evaluationCoverageStatus|default("Not applicable") }}{% if item.eligibleInstances is defined %} — {{ item.fullyEvaluatedInstances }} of {{ item.eligibleInstances }} eligible instances{% endif %}</td><td>{{ item.recordsLoaded }}</td><td>{{ "YES" if item.usedStaleCache else "NO" }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+    </details>
     </div>
   </details>
 
@@ -237,7 +269,36 @@
     <summary aria-expanded="true"><span class="section-heading"><span class="section-number">07</span><h2>Remediation Plan</h2></span><span class="section-summary">{{ model.remediationPlan|length }} deduplicated actions with verification guidance</span><span class="section-chevron" aria-hidden="true"></span></summary><div class="section-content">
     <p>Actions are deduplicated across related findings and ordered by expected risk reduction.</p>
     <div class="table-scroll"><table class="remediation-table"><thead><tr><th>Priority</th><th>Action</th><th>Why</th><th>Affected endpoints</th><th>Related findings</th><th>Verification</th></tr></thead><tbody>
-      {% for item in model.remediationPlan %}<tr id="{{ item.anchorId }}" class="searchable remediation-row" data-kind="remediation" data-endpoints="{{ item.affectedEndpoints|join('|') }}" data-action="{{ item.action }}" data-reason="{{ item.reason }}" data-verification="{{ item.verificationGuidance }}"><td><strong>{{ item.priority }}</strong><br><small>{{ item.priorityBasis }}</small></td><td>{{ item.action }}</td><td>{{ item.reason }}</td><td class="affected-endpoints">{% for endpoint in item.affectedEndpointLinks[:3] %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if item.affectedEndpointLinks|length > 3 %}<details class="inline-details"><summary>+{{ item.affectedEndpointLinks|length - 3 }} more</summary>{% for endpoint in item.affectedEndpointLinks[3:] %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</details>{% endif %}</td><td>{% for link in item.relatedFindingLinks %}<a href="#{{ link.anchor }}">{{ link.label }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}<details class="compact-disclosure related-identifiers"><summary>View {{ item.relatedFindings|length }} related identifiers</summary><div>{{ item.relatedFindings|join(", ") }}</div></details></td><td>{{ item.verificationGuidance }}</td></tr>{% else %}<tr><td colspan="6">No remediation action was generated.</td></tr>{% endfor %}
+      {% for item in model.remediationPlan %}
+      <tr id="{{ item.anchorId }}" class="searchable remediation-row" data-kind="remediation"
+          data-endpoints="{{ item.affectedEndpoints|join('|') }}" data-owner="{{ item.owner }}"
+          data-action="{{ item.action }}" data-reason="{{ item.reason }}" data-verification="{{ item.verificationGuidance }}">
+        <td><strong>{{ item.priority }}</strong><br><small>{{ item.priorityBasis }}</small></td>
+        <td><strong>{{ item.owner }}</strong> · {{ item.action }}</td>
+        <td>{{ item.reason }}</td>
+        <td class="affected-endpoints">
+          {% for target in item.targets %}
+          <div><a href="#{{ target.anchor }}">{{ target.endpoint }}</a> · {{ target.software }} {{ target.version }}</div>
+          {% else %}
+          {% for endpoint in item.affectedEndpointLinks[:3] %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+          {% if item.affectedEndpointLinks|length > 3 %}
+          <details class="inline-details"><summary>+{{ item.affectedEndpointLinks|length - 3 }} more</summary>
+            {% for endpoint in item.affectedEndpointLinks[3:] %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+          </details>
+          {% endif %}
+          {% endfor %}
+        </td>
+        <td>
+          {% for link in item.relatedFindingLinks %}<a href="#{{ link.anchor }}">{{ link.label }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}
+          <details class="compact-disclosure related-identifiers">
+            <summary>View {{ item.relatedFindings|length }} related identifiers</summary>
+            <div>{{ item.relatedFindings|join(", ") }}</div>
+            {% if item.sources %}<ul class="advisory-links">{% for url in item.sources %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ul>{% endif %}
+          </details>
+        </td>
+        <td>{{ item.verificationGuidance }}</td>
+      </tr>
+      {% else %}<tr><td colspan="6">No remediation action was generated.</td></tr>{% endfor %}
     </tbody></table></div><p id="copy-status" class="copy-status" aria-live="polite"></p>
     </div>
   </details>

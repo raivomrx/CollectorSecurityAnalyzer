@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -21,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from csa_console.audit import ConsoleAuditLog
 from csa_console.serde import model_to_dict
+from csa_lab.branding import logo_style
 from csa_lab.models import AssessmentWizardRequest
 from csa_lab.network import discover_network_interfaces
 from csa_lab.service import LabApplicationService
@@ -123,7 +123,7 @@ def _admin_handler_factory(application: LabAdminServer):
     service = application.service
 
     class AdminHandler(BaseHTTPRequestHandler):
-        server_version = "CSA-Lab-Admin/5.7.1.2"
+        server_version = "CSA-Lab-Admin/5.7.1.3"
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
@@ -505,18 +505,12 @@ def _admin_handler_factory(application: LabAdminServer):
             html = (TEMPLATE_ROOT / "lab.html").read_text(encoding="utf-8")
             style = (TEMPLATE_ROOT / "lab.css").read_text(encoding="utf-8")
             script = (TEMPLATE_ROOT / "lab.js").read_text(encoding="utf-8")
-            html = html.replace("/*__CSA_STYLE__*/", style)
+            html = html.replace("/*__CSA_STYLE__*/", style + logo_style())
             html = html.replace("/*__CSA_SCRIPT__*/", script)
             html = html.replace("__CSA_CSRF__", application.csrf_token)
             html = html.replace(
                 "__CSA_THEME__", service.load_ui_preferences()["theme"]
             )
-            logo = Path(__file__).resolve().parents[1] / "assets" / "logo.png"
-            logo_uri = (
-                "data:image/png;base64,"
-                + base64.b64encode(logo.read_bytes()).decode("ascii")
-            )
-            html = html.replace("__CSA_LOGO__", logo_uri)
             self._bytes(
                 HTTPStatus.OK,
                 html.encode("utf-8"),

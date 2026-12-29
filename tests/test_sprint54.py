@@ -106,7 +106,7 @@ class Sprint54IdentityTests(unittest.TestCase):
         summary = CveService(client=client, resolver=CpeResolver(client=client)).scan_inventory(
             inventory, raw_data={"OS": "Microsoft Windows 11", "Architecture": "x64"},
         )
-        self.assertEqual(summary.product_evaluations[0].terminal_status, "COMPLETED")
+        self.assertEqual(summary.product_evaluations[0].terminal_status, "PARTIAL")
         self.assertEqual(summary.assessments[0].applicability, ApplicabilityStatus.AFFECTED)
         session = FakeSession(fixture("CVE-2021-40776-cna.json"))
         provider = CveProgramProvider(session=session, cache=CveProgramCache(self.root / "cna.sqlite3"))
@@ -128,7 +128,7 @@ class Sprint54IdentityTests(unittest.TestCase):
         ])
         client = PublicFixtureClient()
         summary = CveService(client=client, resolver=CpeResolver(client=client)).scan_inventory(inventory, raw_data={"OS": "Microsoft Windows 11"})
-        self.assertEqual([row.terminal_status for row in summary.product_evaluations], ["COMPLETED", "PARTIAL"])
+        self.assertEqual([row.terminal_status for row in summary.product_evaluations], ["PARTIAL", "PARTIAL"])
         self.assertEqual(summary.product_evaluations[1].terminal_reason_code, "NO_CVE_ROWS")
         self.assertTrue(any(":adobe:premiere_pro:" in row.cpe for row in summary.product_evaluations))
         self.assertTrue(any(":libreoffice:libreoffice:" in row.cpe for row in summary.product_evaluations))

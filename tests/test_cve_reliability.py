@@ -17,7 +17,7 @@ from cve.service import CveService
 from cve.control import interruptible_call
 from software.models import SoftwareInventory
 from tests.test_nvd_client import _MemoryCache,_Session,_Response
-from tests.test_cve_engine import _software,_cpe,_cve_record
+from tests.test_cve_engine import CataloguedResolver, _software,_cpe,_cve_record
 
 
 class CveReliabilityTests(unittest.TestCase):
@@ -80,8 +80,6 @@ class CveReliabilityTests(unittest.TestCase):
         products=[replace(_software(),product='Synthetic '+str(i),normalized_product='synthetic_'+str(i)) for i in range(3)]
         inventory=SoftwareInventory(products=products,product_count=3)
         calls=[]
-        class Resolver:
-            def resolve(self,software):calls.append(software.product);return _cpe()
         class Client:
             def get_cves(self,params):
                 if len(calls)==2:raise CveProductDeadline()
@@ -90,13 +88,13 @@ class CveReliabilityTests(unittest.TestCase):
             return CveAssessment(software,_cpe(),_cve_record([]),ApplicabilityStatus.AFFECTED,'Synthetic confirmed',100)
         with tempfile.TemporaryDirectory() as directory, mock.patch('cve.service.parse_cve_items',return_value=[_cve_record([])]),mock.patch('cve.service._assess',side_effect=assess):
             checkpoint=ProductCheckpoint(Path(directory)/'progress.json','synthetic-input-scope')
-            first=CveService(client=Client(),resolver=Resolver()).scan_inventory(inventory,checkpoint=checkpoint)
+            first=CveService(client=Client(),resolver=CataloguedResolver(calls)).scan_inventory(inventory, raw_data={"OS": "Windows 11"}, checkpoint=checkpoint)
             self.assertEqual(first.confirmed_vulnerabilities,2)
             self.assertEqual(first.product_evaluations[1].terminal_reason_code,'PRODUCT_DEADLINE_EXCEEDED')
             self.assertEqual(len(first.product_evaluations),3)
             self.assertFalse(first.coverage_complete)
             before=len(calls)
-            second=CveService(client=Client(),resolver=Resolver()).scan_inventory(inventory,checkpoint=checkpoint)
+            second=CveService(client=Client(),resolver=CataloguedResolver(calls)).scan_inventory(inventory, raw_data={"OS": "Windows 11"}, checkpoint=checkpoint)
             self.assertEqual(len(calls)-before,1)
             self.assertEqual(second.confirmed_vulnerabilities,3)
             self.assertTrue(second.coverage_complete)

@@ -56,6 +56,20 @@ try {
         if (await evaluate("!!window.CSAReportSearch && document.readyState === 'complete'")) break;
         await delay(100);
     }
+    const logos = {};
+    for (const [theme, file] of [['light', 'logo_tume.png'], ['dark', 'logo_hele.png']]) {
+        const bytes = await readFile(new URL('../../assets/' + file, import.meta.url));
+        logos[theme] = bytes.toString('base64');
+        const displayed = await evaluate(`(() => {
+            const select = document.getElementById('theme-select');
+            select.value = '${theme}';
+            select.dispatchEvent(new Event('change'));
+            const logo = document.querySelector('.report-identity .csa-logo');
+            return logo.getBoundingClientRect().width > 0 &&
+                getComputedStyle(logo).backgroundImage.includes(${JSON.stringify(logos[theme])});
+        })()`);
+        assert.ok(displayed, 'Wrong offline report logo for ' + theme);
+    }
     const measurements = [];
     for (const width of [1280, 1440, 1920, 390]) {
         await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -95,10 +109,23 @@ try {
         tableVisible: getComputedStyle(document.querySelector('.software-overview > table')).display !== 'none',
     }))()`);
     assert.ok(print.navHidden && print.tableVisible);
+    assert.ok(await evaluate(`getComputedStyle(document.querySelector('.csa-logo')).backgroundImage.includes(${JSON.stringify(logos.light)})`));
+    console.log("Light, dark and print branding verified");
     console.log(JSON.stringify({ print }));
     await call('Emulation.setEmulatedMedia', { media: '' });
     if (mode !== '--measure-only') {
         await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const priority = await evaluate(`(() => {
+            const first = document.querySelector('.priority-actions li a');
+            const target = first && document.getElementById(first.hash.slice(1));
+            if (!target || !target.matches('details.endpoint')) return false;
+            target.open = false;
+            first.click();
+            return first.textContent.trim() === target.querySelector('summary span').textContent.trim();
+        })()`);
+        assert.ok(priority, 'Priority action does not identify an assessed endpoint');
+        await delay(100);
+        assert.ok(await evaluate("document.querySelector(location.hash)?.open"));
         const behavior = await evaluate(`(() => {
             const table = document.querySelector('.software-overview > table');
             const rows = [...table.querySelectorAll('[data-matrix-row]')];

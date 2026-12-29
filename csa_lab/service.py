@@ -110,7 +110,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.1.2", "processId": os.getpid()},
+            {"version": "5.7.1.3", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -1046,7 +1046,8 @@ class LabApplicationService:
                 )
                 for key, value in result.cve_summary.get("telemetry", {}).items():
                     if type(value) in {int, float} and (key.endswith("Seconds") or key.startswith(
-                            ("nvd", "cpeCache", "cveCache", "publicQuery", "remoteCve", "remoteCpe", "providerErrors"))):
+                            ("nvd", "cpeCache", "cveCache", "publicQuery", "remoteCve", "remoteCpe", "providerErrors",
+                             "cveProgramRequests", "cisaKevRequests"))):
                         timers[key] = timers.get(key, 0) + value
                 if result.cve_analysis_status == "COMPLETE":
                     completed += 1
@@ -1394,7 +1395,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.1.2",
+            "applicationVersion": "5.7.1.3",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,

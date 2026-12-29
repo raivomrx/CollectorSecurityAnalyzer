@@ -592,15 +592,10 @@ class CveEngineTests(unittest.TestCase):
             def get_cves(self, params):
                 return [{"cve": _nvd_cve_payload()}]
 
-        class Resolver:
-            def resolve_with_trace(self, software):
-                from cve.cpe_resolver import CpeResolution
-                cpe = _cpe()
-                cpe.cpe_name = "cpe:2.3:a:google:chrome:144.0.7559.60:*:*:*:*:*:*:*"
-                return CpeResolution(cpe, 1, "SUCCESS", trace={"installedVersionCatalogued": True})
-
         inventory = SoftwareInventory(products=[_software(), _software()], product_count=2)
-        summary = CveService(client=Client(), resolver=Resolver()).scan_inventory(inventory)
+        summary = CveService(client=Client(), resolver=CataloguedResolver()).scan_inventory(
+            inventory, raw_data={"OS": "Windows 11"}
+        )
         self.assertEqual(summary.unique_products, 1)
         self.assertEqual(summary.eligible_products, 1)
         self.assertEqual(summary.evaluated_products, 1)
@@ -1007,6 +1002,26 @@ def _cpe() -> CpeCandidate:
         match_status=CpeMatchStatus.EXACT,
         source="LOCAL_MAPPING",
     )
+
+
+class CataloguedResolver:
+    """Supply release-specific catalogue evidence for checkpoint and coverage tests."""
+
+    def __init__(self, calls=None):
+        self.calls = calls
+
+    def resolve_with_trace(self, software):
+        from cve.cpe_resolver import CpeResolution
+
+        if self.calls is not None:
+            self.calls.append(software.product)
+        cpe = _cpe()
+        cpe.cpe_name = replace_cpe23_version(cpe.cpe_name, software.version)
+        cpe.version = software.version
+        return CpeResolution(cpe, 1, "SUCCESS", trace={
+            "installedVersionCatalogued": True, "catalogState": "FRESH", "selectedCandidate": cpe.cpe_name,
+            "catalogProvenance": {"source": "NVD_CPE_API", "sourceVersion": "2.0"},
+        })
 
 
 def _cve_record(configurations) -> CveRecord:

@@ -19,7 +19,7 @@ from software.models import SoftwareInventory
 from software.package_identity import _catalog
 from software.scope import coverage_bridge
 from software.version import installed_version_evidence
-from tests.test_cve_engine import _software, _cpe, _cve_record
+from tests.test_cve_engine import CataloguedResolver, _software, _cpe, _cve_record
 from tests.test_nvd_client import _MemoryCache, _Response, _Session
 
 
@@ -116,10 +116,6 @@ class CoverageTests(unittest.TestCase):
     def test_resume_cancel_resume_retains_later_completed_checkpoint_rows(self):
         products = [replace(_software(), product=name, normalized_product=name) for name in ("Gap", "Later")]
         calls = []
-        class Resolver:
-            def resolve(self, software):
-                calls.append(software.product)
-                return _cpe()
         class Client:
             mode = "first"
             def get_cves(self, params):
@@ -129,24 +125,24 @@ class CoverageTests(unittest.TestCase):
                     raise CveScanCancelled("Interrupted replay")
                 return [{}]
         client = Client()
-        service = CveService(client=client, resolver=Resolver())
+        service = CveService(client=client, resolver=CataloguedResolver(calls))
         record = _cve_record([])
         def assess(product, *_):
             return CveAssessment(product, _cpe(), record, ApplicabilityStatus.AFFECTED, "fixture", 95)
         with tempfile.TemporaryDirectory() as path, patch("cve.service.parse_cve_items", return_value=[record]), patch("cve.service._assess", side_effect=assess):
             checkpoint = ProductCheckpoint(Path(path) / "saved.json", "same input")
             inventory = SoftwareInventory(products=products, product_count=2)
-            first = service.scan_inventory(inventory, checkpoint=checkpoint)
+            first = service.scan_inventory(inventory, raw_data={"OS": "Windows 11"},  checkpoint=checkpoint)
             self.assertEqual(first.evaluated_products, 1)
             completed_at = first.product_evaluations[-1].discovery_trace["checkpointCompletedAt"]
             client.mode = "cancel"
             with self.assertRaises(CveScanCancelled):
-                service.scan_inventory(inventory, cancel_event=Event(), checkpoint=checkpoint)
+                service.scan_inventory(inventory, raw_data={"OS": "Windows 11"},  cancel_event=Event(), checkpoint=checkpoint)
             retained = next(row for row in checkpoint.load().product_evaluations if row.display_name == "Later")
             self.assertEqual(retained.discovery_trace["checkpointCompletedAt"], completed_at)
             self.assertEqual(retained.terminal_status, "COMPLETED")
             client.mode = "finish"
             calls.clear()
-            resumed = service.scan_inventory(inventory, checkpoint=checkpoint)
+            resumed = service.scan_inventory(inventory, raw_data={"OS": "Windows 11"},  checkpoint=checkpoint)
             self.assertEqual(calls, ["Gap"])
             self.assertEqual((resumed.evaluated_products, resumed.confirmed_vulnerabilities), (2, 2))

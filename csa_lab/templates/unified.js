@@ -445,8 +445,9 @@
   const remediationMarkdown = () => Array.from(document.querySelectorAll(".remediation-row"))
     .map((row) => {
       const priority = row.cells[0]?.textContent.trim() || "";
-      const affected = row.dataset.endpoints.split("|").filter(Boolean).join(", ");
-      return `## ${priority} - ${row.dataset.action}\nAffected: ${affected}\nReason: ${row.dataset.reason}\nVerification: ${row.dataset.verification}`;
+      const affected = Array.from(row.querySelectorAll(".affected-endpoints > div"), item => item.textContent.trim());
+      const targets = affected.length ? affected.join(", ") : row.dataset.endpoints.split("|").filter(Boolean).join(", ");
+      return `## ${priority} - ${row.dataset.owner} - ${row.dataset.action}\nAffected: ${targets}\nReason: ${row.dataset.reason}\nVerification: ${row.dataset.verification}`;
     }).join("\n\n");
   const fallbackCopy = (value) => {
     const area = document.createElement("textarea");

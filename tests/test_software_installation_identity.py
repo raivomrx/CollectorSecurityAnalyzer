@@ -68,6 +68,15 @@ class InstallationIdentityTests(TestCase):
         session = _Session([_Response({"totalResults": 1, "vulnerabilities": [{"cve": payload}]})])
         client = NvdClient(cache=_MemoryCache(), session=session, limiter=_limiter(), max_retries=0)
         resolver = CpeResolver(client=client)
+        # A family match proves the CVE, but completed installations also
+        # require a current catalogue entry for the interpreted release.
+        key = "microsoft|microsoft .net runtime"
+        resolver.mappings = {**resolver.mappings, key: {**resolver.mappings[key], "catalogQuery": ".NET Runtime"}}
+        catalogue = patch.object(client, "get_cpes", return_value=[{
+            "cpe": {"cpeName": "cpe:2.3:a:microsoft:.net:8.0.19:*:*:*:*:*:*:*", "deprecated": False}
+        }])
+        catalogue.start()
+        self.addCleanup(catalogue.stop)
         discovery = patch.object(resolver, "_resolve_nvd", return_value=[])
         discovery.start()
         self.addCleanup(discovery.stop)
@@ -129,8 +138,8 @@ class InstallationIdentityTests(TestCase):
         checkpoint = ProductCheckpoint(self.path / "checkpoint.json", "fixture")
         service, _ = self.service()
         get_cves = service.client.get_cves
-        with patch.object(service.client, "get_cves", side_effect=[get_cves({"virtualMatchString":
-            "cpe:2.3:a:microsoft:.net:*:*:*:*:*:*:*:*"}), CveScanCancelled("Interrupted")]):
+        with patch.object(service.client, "get_cves", side_effect=[get_cves({"cpeName":
+            "cpe:2.3:a:microsoft:.net:8.0.19:*:*:*:*:*:*:*"}), CveScanCancelled("Interrupted")]):
             with self.assertRaises(CveScanCancelled):
                 service.scan_inventory(inventory, self.environment, checkpoint=checkpoint)
         saved = checkpoint.load()

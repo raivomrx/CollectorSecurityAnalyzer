@@ -83,6 +83,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
         self.allow_stale_cache = allow_stale_cache
         self.enabled = enabled
         self.session = session or requests.Session()
+        self.metrics = {"cisaKevRequests": 0}
         self.cache_path = Path(cache_path)
         self.timeout = timeout
         self.offline_only = offline_only
@@ -166,6 +167,7 @@ class CisaKevProvider(VulnerabilityDataProvider):
             return self._catalog
 
         try:
+            self.metrics["cisaKevRequests"] += 1
             response = self.session.get(self.feed_url, timeout=self.timeout)
             response.raise_for_status()
             data = response.json()

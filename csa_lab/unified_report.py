@@ -14,7 +14,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from cve.status import normalize_metadata, aggregate_statuses, kev_display
 from cve.prioritization import kev_priority_basis
-from cve.release_coverage import has_zero_evidence
+from cve.release_coverage import has_release_evidence, has_zero_evidence
 from csa_console.integrity import verify_recorded_evidence
 from csa_console.endpoint_names import endpoint_labels as device_labels, short_computer_name
 from csa_console.audit import ConsoleAuditLog
@@ -25,6 +25,7 @@ from csa_console.identifiers import utc_text
 from csa_console.sessions import AssessmentSessionService
 from csa_console.storage import AssessmentStorage
 from csa_lab.bitlocker_presentation import bitlocker_presentation
+from csa_lab.branding import logo_style
 from frameworks.loader import load_pack
 from frameworks.models import FrameworkPack
 from knowledge.repository import KnowledgeRepository
@@ -257,8 +258,11 @@ class UnifiedReportGenerator:
         for action in remediation_plan:
             if "anchorId" not in action:
                 action["anchorId"] = "action-" + sha256_value([action["action"], action["affectedEndpoints"], action["relatedFindings"]]).split(":", 1)[1][:16]
-        priority_actions = remediation_plan[:5]
-        main_limitations = _main_coverage_limitations(endpoints, cve)
+        priority_actions = [
+            action for action in remediation_plan
+            if action.get("kind") != "CVE_REVIEW" or action["priority"] == "P1"
+        ][:5]
+        main_limitations = _main_coverage_limitations(endpoints)
         executive_endpoint_metrics = _executive_endpoint_metrics(endpoints)
         malware_product_inventory = _malware_product_inventory(endpoints)
         highest_severity = next(
@@ -287,7 +291,22 @@ class UnifiedReportGenerator:
         endpoint_anchor_by_name = {
             item["displayName"]: item["anchorId"] for item in endpoints
         }
+        # A shared update can cover different installed versions on different
+        # devices. Bind each target by installation, never by product name.
+        installations = {
+            software["anchorId"]: {
+                "endpoint": endpoint["displayName"], "anchor": endpoint["anchorId"],
+                "software": software["productLabel"], "version": _customer_version(software),
+            }
+            for endpoint in endpoints for software in endpoint["softwareResults"]
+        }
         for action in remediation_plan:
+            action["owner"] = "CSA" if action.get("kind") == "CVE_REVIEW" else "Customer"
+            action["targets"] = sorted(
+                (installations[link["anchor"]] for link in action.get("softwareLinks", [])
+                 if link["anchor"] in installations),
+                key=lambda target: (target["endpoint"], target["software"], target["version"]),
+            )
             action["affectedEndpointLinks"] = [
                 {
                     "name": name,
@@ -337,7 +356,7 @@ class UnifiedReportGenerator:
             ]
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.2",
+            "reportVersion": "CSA-5.7.1.3",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -554,7 +573,7 @@ class UnifiedReportGenerator:
         script = (TEMPLATE_ROOT / "unified.js").read_text(encoding="utf-8")
         model_ready = perf_counter()
         html = self.environment.get_template("unified.html").render(
-            model=model, inline_style=style, inline_script=script
+            model=model, inline_style=style + logo_style(), inline_script=script
         )
         name = _safe_filename(str(model["assessment"]["name"]))
         output = self.storage.path(
@@ -657,19 +676,25 @@ class UnifiedReportGenerator:
         software_results = list(
             endpoint.get("cveSummary", {}).get("softwareResults", [])
         )
-        unverified_zeros = set()
+        unverified_coverage = set()
         for software in software_results:
             pipe = software.get("cvePipeline", {})
-            if (software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
-                    and pipe.get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
-                    and not has_zero_evidence(software)):
-                # Preserve the stored evidence, but omit unsupported legacy
-                # conclusions from the regenerated report and coverage totals.
-                unverified_zeros.add(pipe.get("productKey"))
+            trace = pipe.get("discoveryTrace") or {}
+            unsupported_zero = (software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
+                                and pipe.get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
+                                and not has_zero_evidence(software))
+            family_only = (pipe.get("terminalStatus") == "COMPLETED"
+                           and trace.get("providerQueryMode") == "FAMILY_RANGE"
+                           and not has_release_evidence(software))
+            if unsupported_zero or family_only:
+                # Retain historical findings while correcting the coverage shown in this report.
+                unverified_coverage.add(pipe.get("productKey"))
                 pipe.update(terminalStatus="PARTIAL", terminalReasonCode="ADVISORY_VERSION_SCOPE_UNAVAILABLE",
-                            versionEvaluationStatus="PARTIAL", cveResultStatus="NOT_EVALUATED",
-                            failureStage="PRODUCT_SCOPE", failureReason="Release coverage requires a new check")
-                software.update(cveEvaluationStatus="NOT_EVALUATED", securityStatus="CVE not evaluated")
+                            versionEvaluationStatus="PARTIAL", failureStage="PRODUCT_SCOPE",
+                            failureReason="Release coverage requires a new check")
+                if unsupported_zero:
+                    pipe["cveResultStatus"] = "NOT_EVALUATED"
+                    software.update(cveEvaluationStatus="NOT_EVALUATED", securityStatus="CVE not evaluated")
             for detail in software.get("cveDetails", []):
                 if detail.get("discoveryEvidence"):
                     detail["discoveryEvidence"] = [
@@ -708,13 +733,14 @@ class UnifiedReportGenerator:
             software_results
         )
         raw_summary = endpoint.get("cveSummary", {})
-        if unverified_zeros:
+        if unverified_coverage:
             raw_summary = {**raw_summary, "coverageComplete": False,
                            "successfullyEvaluatedProducts": software_intelligence["cveEvaluated"],
                            "productEvaluations": [
-                               dict(item, terminalStatus="PARTIAL", cveResultStatus="NOT_EVALUATED",
+                               dict(item, terminalStatus="PARTIAL", versionEvaluationStatus="PARTIAL",
+                                    cveResultStatus="CONFIRMED" if item.get("cveResultStatus") == "CONFIRMED" else "NOT_EVALUATED",
                                     terminalReasonCode="ADVISORY_VERSION_SCOPE_UNAVAILABLE")
-                               if item.get("productKey") in unverified_zeros else item
+                               if item.get("productKey") in unverified_coverage else item
                                for item in raw_summary.get("productEvaluations", [])
                            ]}
         cve_metadata = normalize_metadata(raw_summary,
@@ -2563,7 +2589,7 @@ def _software_security_overview(endpoints, exposure, plan, findings):
         row["coverage"] = sorted(row["coverage"])
         row["installations"] = sorted(row["installations"].values(), key=lambda item: (item["endpoint"], item["anchor"]))
         row["actions"] = [{"anchor": action["anchorId"], "label": {"CVE_UPDATE": "Update or mitigate",
-                           "LIFECYCLE": "Replace or upgrade", "CVE_REVIEW": "Review applicability"}.get(action["kind"], "Review finding")}
+                           "LIFECYCLE": "Replace or upgrade", "CVE_REVIEW": "CSA review"}.get(action["kind"], "Review finding")}
                           for action in row["actions"].values()]
         for cve in row["cves"]:
             cve["references"] = sorted({url for installation in cve["installations"] for url in installation["vendorAdvisoryUrls"]})
@@ -3178,7 +3204,8 @@ def _priority_actions(
 
 
 def _action_order(row):
-    return (row.get("priority", "P3"), SEVERITY_ORDER.get(row["riskReduction"].upper(), 9),
+    return (row.get("priority", "P3"), not row.get("knownExploited", False),
+            SEVERITY_ORDER.get(row["riskReduction"].upper(), 9),
             row["action"].casefold(), tuple(row["relatedFindings"]))
 
 
@@ -3198,7 +3225,7 @@ def _set_action_priority(row, severity, *, kev=False, review=False, unsupported=
     key = (rank, 0 if kev else 1, SEVERITY_ORDER.get(severity, 9), basis)
     current = row.get("_priorityKey")
     if current is None or key < current:
-        row.update(priority=f"P{rank}", priorityBasis=basis, _priorityKey=key)
+        row.update(priority=f"P{rank}", priorityBasis=basis, knownExploited=kev, _priorityKey=key)
     if SEVERITY_ORDER.get(severity, 9) < SEVERITY_ORDER.get(row["riskReduction"].upper(), 9):
         row["riskReduction"] = severity.title()
 
@@ -3497,7 +3524,6 @@ def _action(
 
 def _main_coverage_limitations(
     endpoints: list[dict[str, Any]],
-    cve: dict[str, Any],
 ) -> list[str]:
     """Return concise, deterministic Executive Summary limitations."""
 
@@ -3518,10 +3544,6 @@ def _main_coverage_limitations(
             )
             if text not in values:
                 values.append(text)
-    if cve["status"] == "NOT_PERFORMED":
-        values.append("CVE analysis was not performed")
-    elif cve["status"] != "COMPLETE":
-        values.append(f"CVE analysis status is {cve['status']}")
     return values[:6]
 
 

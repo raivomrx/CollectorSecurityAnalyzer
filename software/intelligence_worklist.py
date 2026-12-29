@@ -17,29 +17,29 @@ _PRIORITY_WORDS = re.compile(
 
 def _next_step(reason, version, product, scope):
     if scope.get("relation") == "CPYTHON_MSI_RELEASE_SET":
-        return "CSA team", "Independent component scope", "Review the linked CPython interpreter and retain the component registration separately."
+        return "CSA", "Independent component scope", "Review the linked CPython interpreter and retain the component registration separately."
     if product.casefold().startswith("realtek ") and reason in {"MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "NO_AUTHORITATIVE_MAPPING"}:
-        return "CSA team", "Device-specific OEM driver branch", "Match the device model and driver release to its OEM security notices."
+        return "CSA", "Device-specific OEM driver branch", "Match the device model and driver release to its OEM security notices."
     if reason == "ADVISORY_VERSION_SCOPE_UNAVAILABLE":
-        return "CSA team", "Full release coverage", "Find a current catalogue covering this release and compare the remaining advisories."
+        return "CSA", "Full release coverage", "Find a current catalogue covering this release and compare the remaining advisories."
     if reason == "ADVISORY_CONDITIONS_UNRESOLVED":
-        return "CSA team", "Advisory prerequisites", "Verify the required application, driver branch or platform against the collected inventory."
+        return "CSA", "Advisory prerequisites", "Verify the required application, driver branch or platform against the collected inventory."
     if not version or version in {"Unknown", "Unverified"} or reason == "VERSION_UNAVAILABLE":
         return "Customer", "Installed release", "Confirm the version shown in the installed application."
     if reason in {"ARCH_UNKNOWN", "EDITION_UNKNOWN", "PLATFORM_UNKNOWN"}:
         return "Customer", "Installed edition, platform or architecture", "Confirm the installed variant against the advisory."
     if reason in {"MISSING_AUTHORITATIVE_PRODUCT_MAPPING", "NO_AUTHORITATIVE_MAPPING", "AMBIGUOUS_IDENTITY"}:
-        return "CSA team", "Verified product or component identity", "Match the publisher, registration and release branch to the product catalogue."
+        return "CSA", "Verified product or component identity", "Match the publisher, registration and release branch to the product catalogue."
     if reason in {"PROVIDER_STALE", "PROVIDER_ERROR", "PROVIDER_UNAVAILABLE", "NO_CVE_ROWS",
                   "PRODUCT_DEADLINE_EXCEEDED", "PROVIDER_RATE_LIMIT", "ANALYSIS_CANCELLED"}:
-        return "CSA team", "Current source covering this release", "Refresh the applicable source and repeat the scoped lookup."
+        return "CSA", "Current source covering this release", "Refresh the applicable source and repeat the scoped lookup."
     if reason == "SOURCE_CONFLICT":
-        return "CSA team", "Consistent applicability evidence", "Compare the conflicting source revisions and vendor conditions."
+        return "CSA", "Consistent applicability evidence", "Compare the conflicting source revisions and vendor conditions."
     if reason in {"VERSION_SCHEME_UNSUPPORTED", "VERSION_INCOMPARABLE", "CPE_VERSION_NA", "VERSION_SOURCE_CONFLICT"}:
-        return "CSA team", "Comparable version bounds", "Check the vendor release scheme and the affected-version range."
+        return "CSA", "Comparable version bounds", "Check the vendor release scheme and the affected-version range."
     if reason == "NOT_EVALUATED":
-        return "CSA team", "Completed product check", "Run CVE analysis for this installation."
-    return "CSA team", "Applicable advisory scope", "Check the release branch, dependencies and vendor conditions."
+        return "CSA", "Completed product check", "Run CVE analysis for this installation."
+    return "CSA", "Applicable advisory scope", "Check the release branch, dependencies and vendor conditions."
 
 
 def intelligence_worklist(endpoints: list[dict[str, Any]]) -> list[dict[str, Any]]:

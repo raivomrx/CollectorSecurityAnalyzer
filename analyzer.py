@@ -1137,6 +1137,10 @@ def _run_cve_enrichment(
     if not isinstance(priority_config, dict):
         priority_config = {}
     try:
+        initial_metrics = {
+            key: value for provider in providers
+            for key, value in getattr(provider, "metrics", {}).items()
+        }
         service = VulnerabilityEnrichmentService(
             providers=providers,
             prioritization_weights=priority_config,
@@ -1164,7 +1168,8 @@ def _run_cve_enrichment(
             "cisaKevSeconds": service.provider_seconds.get("CISA KEV", 0.0),
         })
         for provider in providers:
-            context.cve_summary.telemetry.update(getattr(provider, "metrics", {}))
+            for key, value in getattr(provider, "metrics", {}).items():
+                context.cve_summary.telemetry[key] = value - initial_metrics.get(key, 0)
     except CveScanCancelled:
         raise
     except Exception:

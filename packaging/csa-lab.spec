@@ -12,7 +12,8 @@ if ROOT.name == "packaging":
     ROOT = ROOT.parent
 
 datas = [
-    (str(ROOT / "assets" / "logo.png"), "assets"),
+    (str(ROOT / "assets" / "logo_tume.png"), "assets"),
+    (str(ROOT / "assets" / "logo_hele.png"), "assets"),
     (str(ROOT / "build" / "trusted-collector"), "trusted-collector"),
     (str(Path(os.environ.get("CSA_COLLECTOR_SOURCE_DIR", ROOT / "collector" / "windows"))), "collector/windows"),
     (str(ROOT / "collector_schema"), "collector_schema"),

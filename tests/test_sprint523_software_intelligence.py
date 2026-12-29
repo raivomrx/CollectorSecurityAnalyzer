@@ -201,7 +201,8 @@ class AdobeAcceptanceTests(unittest.TestCase):
             confirmed,
             {"CVE-2021-36009", "CVE-2021-36011"},
         )
-        self.assertEqual(summary.coverage_percent, 100.0)
+        self.assertEqual(summary.coverage_percent, 0.0)
+        self.assertEqual(summary.product_evaluations[0].terminal_status, "PARTIAL")
         self.assertEqual(
             summary.product_evaluations[0].cve_result_status,
             "CONFIRMED",

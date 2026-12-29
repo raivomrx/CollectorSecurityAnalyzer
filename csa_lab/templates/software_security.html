@@ -1,6 +1,6 @@
 <span id="software-matrix" tabindex="-1"></span>
 <p>{{ model.softwareInventory|length }} software product/version entries across {{ model.scope.endpointsAssessed }} {{ "endpoint" if model.scope.endpointsAssessed == 1 else "endpoints" }}</p>
-<p>{{ model.softwareSecurity|length }} entries have a verified CVE result. See the <a href="#software-inventory">inventory</a> and <a href="#technical-worklist">technical worklist</a> for installation coverage.</p>
+<p>{{ model.softwareSecurity|length }} entries have a verified CVE result. See the <a href="#software-inventory">inventory</a> and <a href="#technical-worklist">technical worklist</a> for unresolved checks.</p>
 <div class="filter-bar no-print" role="group" aria-label="Software filters">
   {% for title, value in [("All software", "all-software"), ("Vulnerable", "vulnerable"), ("Review applicability", "review-applicability"), ("Critical", "critical"), ("High", "high"), ("Known exploited", "known-exploited"), ("End of support", "end-of-support"), ("Remote access", "remote-access"), ("Only differences", "only-differences")] %}
   <button type="button" class="matrix-filter{% if loop.first %} active{% endif %}" data-matrix-filter="{{ value }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ title }}</button>
@@ -17,7 +17,7 @@
         data-eol="{{ 1 if item.unsupported else 0 }}" data-remote="{{ 1 if item.remote else 0 }}" data-different="{{ 1 if item.different else 0 }}">
       <td data-label="Software">{% if item.findingAnchor %}<span id="finding-details-{{ item.findingAnchor }}" tabindex="-1"></span>{% endif %}<button type="button" class="cve-expand" data-cve-expand="{{ detail_id }}" aria-controls="{{ detail_id }}" aria-expanded="false"><span class="disclosure-chevron" aria-hidden="true"></span>{{ item.software }}</button></td>
       <td data-label="Installed version">{{ item.version }}</td>
-      <td data-label="Endpoints">{% for name in item.installations|selectattr("confirmed" if item.confirmed else "evaluatedZero")|map(attribute="endpoint")|unique %}{{ name }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+      <td data-label="Endpoints">{% for name in item.installations|selectattr("confirmed" if item.confirmed else "evaluatedZero")|map(attribute="endpoint")|unique %}<a href="#{{ item.endpoints[name] }}">{{ name }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
       <td data-label="CVE status">{{ item.cveStatus }}</td>
       <td data-label="Highest severity">{% if item.detected %}<span class="severity severity-{{ item.highestSeverity|lower }}">{{ item.highestSeverity }}</span>{% if item.highestCvss is not none %} <span>CVSS {{ item.highestCvss }}</span>{% endif %}{% else %}&mdash;{% endif %}</td>
       <td data-label="CISA KEV">{% if item.knownExploited %}{{ item.knownExploited }}{% else %}&mdash;{% endif %}</td>

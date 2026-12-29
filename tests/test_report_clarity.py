@@ -235,6 +235,52 @@ class ReportClarityTests(Sprint5TestCase):
         self.assertNotEqual("sha256:" + hashlib.sha256(report.read_bytes() + b"changed").hexdigest(), sidecar["reportDigest"])
         self.assertTrue(all(row["relatedFindingLinks"] for row in model["remediationPlan"]))
 
+    def test_priority_targets_are_bound_to_the_actual_installed_version(self):
+        original = clarity_software
+
+        def software(endpoint):
+            rows = original(endpoint)
+            if endpoint == 0:
+                for row in rows[:7]:
+                    row["cveDetails"][0]["cisaKev"] = True
+                rows[0]["cveDetails"][0]["severity"] = "CRITICAL"
+            else:
+                rows[0] = analyzed_product(
+                    "Fixture Product 000", terminal="PARTIAL", matches=("AFFECTED", "NOT_EVALUATED")
+                )
+                rows[0]["lifecycleStatus"] = "NOT_EVALUATED"
+                rows[0]["displayVersion"] = "2.4.3"
+                rows[0]["normalizationTrace"] = {"version": {"interpretedVersion": "2.4.3"}}
+            rows[0]["cveDetails"][0]["fixedVersions"] = ["2.5.0"]
+            return rows
+
+        with mock.patch(__name__ + ".clarity_software", side_effect=software):
+            generator = prepare_clarity_report(self)
+        aid = self.assessment.assessment_id
+        model = generator.build_model(aid)
+        first, second = sorted(model["endpoints"], key=lambda endpoint: endpoint["submissionId"])
+        plan = model["remediationPlan"]
+        self.assertEqual(len(model["priorityActions"]), 5)
+        self.assertGreaterEqual(sum(action.get("knownExploited", False) for action in plan), 7)
+        self.assertTrue(all(action["priority"] == "P1" for action in plan if action.get("knownExploited")))
+        self.assertTrue(model["priorityActions"][0]["knownExploited"])
+        shared, = [action for action in plan if "CVE-2099-70000" in action["relatedFindings"]
+                   and len(action["targets"]) == 2]
+        self.assertEqual(shared["owner"], "Customer")
+        self.assertEqual({row["anchor"]: row["version"] for row in shared["targets"]},
+                         {first["anchorId"]: "2.4.2", second["anchorId"]: "2.4.3"})
+        html = generator.generate(aid).read_text(encoding="utf-8")
+        summary = html.split('<section id="executive"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Priority actions for 2 assessed computers", summary)
+        self.assertEqual(summary.count('class="coverage-summary"'), 1)
+        self.assertNotIn("CVE analysis not fully evaluated", summary)
+        self.assertIn("CVE analysis not fully evaluated", html.split('id="software-evaluation-help"')[1])
+        for device, version in ((first, "2.4.2"), (second, "2.4.3")):
+            name, anchor = device["displayName"], device["anchorId"]
+            self.assertIn(f'<a href="#{anchor}">{name}</a> · Fixture Product 000 {version}', summary)
+        self.assertIn("https://www.cve.org/CVERecord?id=CVE-2099-70000", html)
+        self.assertIn("CISA KEV", summary)
+
     def test_scaled_offline_report_keeps_unique_ids_and_escapes_values(self):
         generator = prepare_clarity_report(self)
         original = generator.build_model(self.assessment.assessment_id)

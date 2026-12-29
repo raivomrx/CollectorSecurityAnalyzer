@@ -664,10 +664,11 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
             "architecture": identity.architecture, "package": identity.package,
             "revision": alternate["revision"], "snapshotAt": alternate["snapshotAt"],
         }
-    # A direct affected match proves that finding. Absence requires independent
-    # release coverage regardless of how many unrelated records were excluded.
-    complete_lookup = scoped_nvd or alternate or (
-        status == "COMPLETE" and any(row.applicability == ApplicabilityStatus.AFFECTED for row in nvd))
+    # A match establishes the individual finding. The installation needs
+    # separate proof that the source covered its release and platform.
+    complete_lookup = scoped_nvd or alternate
+    if status == "COMPLETE" and not scoped_nvd and original_terminal == "COMPLETED":
+        trace["productDiscovery"]["nvdTerminalStatus"] = "PARTIAL"
     prior = (evaluation.terminal_status, evaluation.terminal_reason_code, evaluation.failure_stage, evaluation.failure_reason)
     _complete_evaluation(evaluation, rows, strict=True)
     if (alternate or scoped_nvd) and not rows and not cancelled:
@@ -682,7 +683,7 @@ def _reconcile_discovery(evaluation, nvd, discovered, rejected, previous, *, can
         if prior[0] == "COMPLETED":
             evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
             evaluation.failure_stage = "PRODUCT_SCOPE"
-            evaluation.failure_reason = "The family query did not establish coverage for this installed release"
+            evaluation.failure_reason = "The NVD lookup did not establish coverage for this installed release"
         elif not cancelled and status == "NOT_ATTEMPTED" and evaluation.confirmed_cves and not evaluation.possible_cves:
             evaluation.terminal_reason_code = "ADVISORY_VERSION_SCOPE_UNAVAILABLE"
             evaluation.failure_reason = "The advisory proves this finding but lacks full release coverage"

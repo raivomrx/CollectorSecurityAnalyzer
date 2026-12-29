@@ -39,14 +39,19 @@ def nvd_release_scope(software, version, cpe, trace, operating_system):
 
 def has_zero_evidence(software):
     """Reject legacy or inconsistent clean labels, including broad family responses."""
+    return (software.get("cveEvaluationStatus") == "NO_KNOWN_VULNERABILITIES"
+            and software.get("cvePipeline", {}).get("cveResultStatus") == "NO_KNOWN_VULNERABILITIES"
+            and not software.get("cveDetails") and has_release_evidence(software))
+
+
+def has_release_evidence(software):
+    """Validate stored release coverage independently of the number of findings."""
     pipe = software.get("cvePipeline", {})
     trace = pipe.get("discoveryTrace") or {}
     proof = trace.get("releaseCoverage") or {}
-    if (software.get("cveEvaluationStatus") != "NO_KNOWN_VULNERABILITIES"
-            or pipe.get("cveResultStatus") != "NO_KNOWN_VULNERABILITIES"
-            or pipe.get("terminalStatus") != "COMPLETED" or pipe.get("eligibilityStatus") != "ELIGIBLE"
+    if (pipe.get("terminalStatus") != "COMPLETED" or pipe.get("eligibilityStatus") != "ELIGIBLE"
             or pipe.get("productMappingStatus") != "SUCCESS" or pipe.get("versionEvaluationStatus") != "SUCCESS"
-            or software.get("cveDetails") or not proof.get("version") or not os_identity(proof.get("platform"))
+            or not proof.get("version") or not os_identity(proof.get("platform"))
             or pipe.get("version") != software.get("displayVersion")
             or proof.get("rawVersion", proof.get("version")) != software.get("displayVersion")
             or proof.get("architecture") != architecture_identity(software.get("architecture"))):

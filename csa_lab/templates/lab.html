@@ -22,7 +22,7 @@
 <a class="skip-link" href="#workspace">Skip to workspace</a>
 <header class="app-header">
   <div class="brand">
-    <img src="__CSA_LOGO__" alt="" width="36" height="36">
+    <span class="csa-logo" aria-hidden="true"></span>
     <div><strong>Collector Security Analyzer (CSA)</strong></div>
   </div>
   <div class="header-actions">
@@ -53,7 +53,7 @@
         <button id="home-new-assessment" type="button">New Assessment</button>
       </div>
       <div class="empty-state">
-        <img class="empty-state-logo" src="__CSA_LOGO__" alt="" width="2816" height="1536">
+        <span class="csa-logo empty-state-logo" aria-hidden="true"></span>
         <h2>Start or open an assessment</h2>
         <p>Collection remains closed until you start it for a selected network.</p>
       </div>
@@ -250,7 +250,7 @@
         <section data-panel="storage" class="hidden"><h3>Storage</h3><p>Assessment data is stored outside the installation directory with restricted access.</p></section>
         <section data-panel="network" class="hidden"><h3>Network</h3><p>CSA uses the interface and source subnet confirmed in each assessment.</p></section>
         <section data-panel="tls" class="hidden"><h3>TLS Certificate</h3><p>Generated assessment certificates are the current fallback. Collector identity validation is pinned and cannot be bypassed.</p></section>
-        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.1.2, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
+        <section data-panel="collector" class="hidden"><h3>Collector</h3><button type="button" disabled aria-describedby="bitlocker-verification-gate">Verify BitLocker status</button><p id="bitlocker-verification-gate">Read-only OS volume verification requires operator consent and independently trusted helper and Lab identities (COL-1).</p><p>Collector 5.7.1.3, Standard Privileges Assessment profile, offline fallback enabled by default.</p><p>If Windows application control blocks execution, record the exact Windows Security message. Do not disable Smart App Control as the default remediation. Use a trusted, signed CSA Collector build or contact the assessment administrator.</p></section>
         <section data-panel="distribution" class="hidden"><h3>Collector distribution</h3>
           <h4>Pilot readiness / Enroll trust</h4>
           <h4>Hindaja kinnitatud privaatne piloot — ADR 5682</h4>
