@@ -124,8 +124,8 @@ class HomeLiveAcceptanceTests(unittest.TestCase):
         self.assertIn("Collector accounts with administrator membership", template)
         self.assertIn("Administrative Privileges", template)
 
-    def test_report_and_lab_expose_terminal_diagnostics(self) -> None:
-        """Both customer report and Advanced Details must expose root cause."""
+    def test_lab_exposes_terminal_diagnostics_outside_the_customer_report(self) -> None:
+        """Keep provider diagnostics in Lab Advanced Details."""
 
         root = Path(__file__).parents[1]
         report_template = (
@@ -136,14 +136,14 @@ class HomeLiveAcceptanceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         for label in ("Failure stage", "Failure reason", "Retryable"):
-            self.assertIn(label, report_template)
+            self.assertNotIn(label, report_template)
             self.assertIn(label, lab_script)
         for field in (
             "pipeline.cpe",
             "pipeline.provider",
             "pipeline.terminalStatus",
         ):
-            self.assertIn(field, report_template)
+            self.assertNotIn(field, report_template)
 
     def _context(self) -> AnalysisContext:
         settings = [

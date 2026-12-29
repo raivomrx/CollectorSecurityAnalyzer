@@ -161,7 +161,7 @@ class Sprint53UxTests(unittest.TestCase):
         self.assertIn("Software outside vendor support", html)
         self.assertNotIn("Unsupported software", html)
         self.assertIn("width: min(96vw, 1680px)", style)
-        self.assertIn("@media (max-width: 768px)", style)
+        self.assertIn("@media screen and (max-width: 768px)", style)
         self.assertIn("data-cve-expand", script)
         self.assertIn("sessionStorage.setItem", script)
 
