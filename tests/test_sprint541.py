@@ -425,7 +425,7 @@ class Sprint541Tests(unittest.TestCase):
         controls = json.loads((root / "knowledge" / "windows_security.json").read_text(encoding="utf-8"))
         self.assertNotIn("evaluated control results", template)
         self.assertIn("{{ software.productLabel }}", template)
-        self.assertIn("identifiedForSecurityAnalysis", template)
+        self.assertNotIn("identifiedForSecurityAnalysis", template)
         self.assertIn("vendor documentation", knowledge["entries"]["SW-001"]["recommendation"])
         self.assertEqual(knowledge["entries"]["SW-001"]["title"], "Software identity coverage")
         self.assertEqual(controls["entries"]["DEF-002"]["title"], "Defender real-time protection state")

@@ -64,6 +64,10 @@ class ZeroResultTests(Sprint5TestCase):
         self.storage.write_json(aid, ("findings", submission + ".json"), findings)
         return UnifiedReportGenerator(self.storage).generate(aid).read_text(encoding="utf-8")
 
+    def worklist(self):
+        data = self.storage.read_json(self.assessment.assessment_id, "reports", "unified", "intelligence-worklist.json")
+        return [gap for family in data["families"] for gap in family["instanceGaps"]]
+
     def test_family_exclusions_never_prove_release_coverage(self):
         for reason in ("PRODUCT_MISMATCH_CONFIRMED", "VERSION_OUTSIDE_RANGE"):
             for count in (1, 2, 8):
@@ -85,8 +89,9 @@ class ZeroResultTests(Sprint5TestCase):
                 result = self.scan(FixtureNvd(count, reason))
                 html = self.render(result, f"SUB-{reason}-{count}")
                 self.assertNotIn('data-label="CVE status">No known vulnerabilities found', html)
-                self.assertIn("Audacity", html.split('id="technical-worklist"')[1])
-                self.assertIn(">CSA</td>", html.split('id="technical-worklist"')[1])
+                self.assertIn("Audacity", html.split('id="software-inventory"')[1])
+                self.assertTrue(any("Audacity" in gap["product"] and gap["owner"] == "CSA" for gap in self.worklist()))
+                self.assertNotIn("technical-worklist", html)
 
     def test_exact_fresh_windows_release_can_prove_zero(self):
         source = FixtureNvd(0, "EMPTY", exact=True)
@@ -105,7 +110,7 @@ class ZeroResultTests(Sprint5TestCase):
         trace["providerQueryMode"] = "FAMILY_RANGE"
         html = self.render(result)
         self.assertNotIn('data-label="CVE status">No known vulnerabilities found', html)
-        self.assertIn("Audacity", html.split('id="technical-worklist"')[1])
+        self.assertTrue(any("Audacity" in gap["product"] for gap in self.worklist()))
         model = UnifiedReportGenerator(self.storage).build_model(self.assessment.assessment_id)
         self.assertEqual(model["cve"]["successfullyEvaluatedProducts"], 0)
         self.assertFalse(model["cve"]["coverageComplete"])
@@ -129,10 +134,10 @@ class ZeroResultTests(Sprint5TestCase):
         html = self.render(result)
         self.assertIn('data-label="CVE status">1 confirmed', html)
         self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2099-12340", html)
-        worklist = html.split('id="technical-worklist"')[1].split("</table>", 1)[0]
-        self.assertEqual("Audacity" in worklist, not exact)
+        worklist = self.worklist()
+        self.assertEqual(any("Audacity" in gap["product"] for gap in worklist), not exact)
         if not exact:
-            self.assertIn(">CSA</td>", worklist)
+            self.assertEqual(worklist[0]["owner"], "CSA")
             self.assertEqual(self.scan(source, discovery=False)["successfullyEvaluatedProducts"], 0)
 
     def test_legacy_family_positive_keeps_the_finding_but_loses_full_coverage(self):
@@ -143,7 +148,7 @@ class ZeroResultTests(Sprint5TestCase):
         html = self.render(result)
         self.assertIn('data-label="CVE status">1 confirmed', html)
         self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2099-12340", html)
-        self.assertIn("Audacity", html.split('id="technical-worklist"')[1])
+        self.assertTrue(any("Audacity" in gap["product"] for gap in self.worklist()))
         model = UnifiedReportGenerator(self.storage).build_model(self.assessment.assessment_id)
         self.assertEqual(model["cve"]["successfullyEvaluatedProducts"], 0)
         self.assertFalse(model["cve"]["coverageComplete"])
@@ -153,7 +158,7 @@ class ZeroResultTests(Sprint5TestCase):
         html = self.render(result)
         self.assertIn('data-label="CVE status">1 confirmed', html)
         self.assertIn("https://nvd.nist.gov/vuln/detail/CVE-2099-12340", html)
-        self.assertIn("CVE-2099-12341", html.split('id="technical-worklist"')[1])
+        self.assertIn("CVE-2099-12341", {c["cveId"] for gap in self.worklist() for c in gap["candidates"]})
 
     def test_failure_and_missing_platform_do_not_prove_zero(self):
         failed = self.scan(FixtureNvd(0, "FAILED", exact=True))

@@ -288,8 +288,9 @@ class AuditEndToEndTests(Sprint5TestCase):
         states={row['submissionId']:row['cveAnalysisStatus'] for row in model['endpoints']}
         self.assertEqual(states,{'SUB-AUDIT-EMPTY':'NOT_EVALUATED','SUB-AUDIT-UNFINISHED':'PARTIAL'})
         report=generator.generate(self.assessment.assessment_id).read_text(encoding='utf-8')
-        self.assertIn('Not established',report)
-        self.assertIn('No eligible software products were assessed',report)
+        self.assertNotIn('No eligible software products were assessed',report)
+        self.assertNotIn('Software coverage',report)
+        self.assertNotIn('Known Exploited Vulnerabilities',report)
         self.assertNotIn('No known vulnerabilities found in evaluated software versions',report)
         lab=LabApplicationService(self.storage.root,firewall=NullFirewallManager())
         try:

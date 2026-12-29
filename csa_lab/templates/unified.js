@@ -68,22 +68,25 @@
 
   const applyFindingFilters = () => {
     searchable.forEach((item) => {
-      const severity = item.dataset.severity || "";
-      const kind = item.dataset.kind || "";
-      const filterMatch =
-        activeFilter === "all" ||
-        activeFilter === severity ||
-        (activeFilter === "coverage-gaps" && kind === "coverage-gap") ||
-        (activeFilter === "endpoints" && kind === "endpoint");
-      item.classList.toggle("hidden", !filterMatch);
+      if (item.dataset.kind !== "finding") return;
+      item.classList.toggle("hidden", activeFilter !== "all" && activeFilter !== item.dataset.severity);
     });
   };
 
   filterButtons.forEach((button) => {
     button.addEventListener("click", () => {
       activeFilter = button.dataset.filter;
-      filterButtons.forEach((item) => item.classList.toggle("active", item === button));
+      filterButtons.forEach((item) => {
+        item.classList.toggle("active", item === button);
+        item.setAttribute("aria-pressed", String(item === button));
+      });
       applyFindingFilters();
+    });
+  });
+  document.querySelectorAll("[data-activate-finding-filter]").forEach((link) => {
+    link.addEventListener("click", () => {
+      filterButtons.find((button) => button.dataset.filter === link.dataset.activateFindingFilter)?.click();
+      openFragment(link.hash);
     });
   });
 
@@ -314,6 +317,9 @@
       item.classList.add("print-open");
     });
     [...softwareRows, ...cveDetailRows].forEach((item) => item.classList.remove("hidden"));
+    searchable.forEach((item) => {
+      if (item.dataset.kind === "finding") item.classList.remove("hidden");
+    });
   });
   window.addEventListener("afterprint", () => {
     details.forEach((item, index) => {
@@ -322,6 +328,7 @@
     });
     cveDetailRows.forEach((item, index) => item.classList.toggle("hidden", previousCveState[index]));
     softwareRows.forEach((item, index) => item.classList.toggle("hidden", previousSoftwareState[index]));
+    applyFindingFilters();
   });
   document.getElementById("print-report").addEventListener("click", () => window.print());
 
@@ -499,20 +506,27 @@
     }
   };
 
-  const openFragment = () => {
-    const target = fragmentTarget(location.hash);
+  const openFragment = (hash = location.hash) => {
+    const target = fragmentTarget(hash);
     if (!target) return;
+    if (target.closest("[data-kind='finding']")?.classList.contains("hidden")) {
+      filterButtons.find((button) => button.dataset.filter === "all")?.click();
+    }
     const softwareRow = target.closest("[data-matrix-row]");
     if (softwareRow?.classList.contains("hidden")) {
       if (softwareSearch) softwareSearch.value = "";
       softwareFilters.find((button) => button.dataset.matrixFilter === "all-software")?.click();
+    }
+    if (softwareRow && target.id.startsWith("finding-details-")) {
+      const expand = softwareRow.querySelector("[data-cve-expand]");
+      if (expand?.getAttribute("aria-expanded") === "false") expand.click();
     }
     openDetailsChain(target);
     requestAnimationFrame(() => {
       target.scrollIntoView({ block: "start", behavior: "auto" });
     });
   };
-  window.addEventListener("hashchange", openFragment);
+  window.addEventListener("hashchange", () => openFragment());
   openFragment();
 
   const navigation = Array.from(document.querySelectorAll(".report-nav a"));
@@ -522,6 +536,7 @@
       const target = fragmentTarget(hash);
       if (!target) return;
       event.preventDefault();
+      if (hash === "#priority") filterButtons.find((button) => button.dataset.filter === "all")?.click();
       openDetailsChain(target);
       history.pushState(null, "", hash);
       requestAnimationFrame(() => {

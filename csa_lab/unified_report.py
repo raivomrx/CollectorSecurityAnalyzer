@@ -258,10 +258,6 @@ class UnifiedReportGenerator:
         for action in remediation_plan:
             if "anchorId" not in action:
                 action["anchorId"] = "action-" + sha256_value([action["action"], action["affectedEndpoints"], action["relatedFindings"]]).split(":", 1)[1][:16]
-        priority_actions = [
-            action for action in remediation_plan
-            if action.get("kind") != "CVE_REVIEW" or action["priority"] == "P1"
-        ][:5]
         main_limitations = _main_coverage_limitations(endpoints)
         executive_endpoint_metrics = _executive_endpoint_metrics(endpoints)
         malware_product_inventory = _malware_product_inventory(endpoints)
@@ -341,11 +337,13 @@ class UnifiedReportGenerator:
         security_by_installation = {item["anchor"]: {"anchor": row["anchorId"], "label": f"{row['software']} {row['version']}"}
                                     for row in inventory for item in row["installations"]}
         for finding in fleet_findings:
+            finding["actionLinks"] = []
             finding["frameworkLinks"] = [
                 {"anchor": row["anchorId"], "label": row["framework"] + " " + row["controlId"]}
                 for row in framework_rows
                 if any(link["anchor"] == "finding-details-" + finding["anchorId"] for link in row["findingLinks"])
             ]
+        software_by_finding = {row["findingAnchor"]: row["anchorId"] for row in software_security}
         for action in remediation_plan:
             software_links = [security_by_installation.get(link["anchor"], link) for link in action.get("softwareLinks", [])]
             action["relatedFindingLinks"] = list({link["anchor"]: link for link in software_links}.values()) + [
@@ -354,9 +352,21 @@ class UnifiedReportGenerator:
                 if finding["ruleId"] in action["relatedFindings"]
                 or finding["recommendation"].casefold() == action["action"].casefold()
             ]
+            related = {link["anchor"] for link in action["relatedFindingLinks"]}
+            for finding in fleet_findings:
+                anchor = finding["anchorId"]
+                if finding.get("kind") == "SOFTWARE_CVE":
+                    if not set(finding["cveIds"]).intersection(action["relatedFindings"]):
+                        continue
+                    if software_by_finding.get(anchor) not in related:
+                        continue
+                elif f"finding-details-{anchor}" not in related:
+                    continue
+                finding["actionLinks"].append({"anchor": action["anchorId"], "priority": action["priority"]})
+        antivirus_attention = _antivirus_attention(endpoints)
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.3",
+            "reportVersion": "CSA-5.7.1.4",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -421,7 +431,8 @@ class UnifiedReportGenerator:
                         "active_protection_confirmed", False
                     )
                 ),
-                "attentionEndpoints": _antivirus_attention(endpoints),
+                "attentionEndpoints": antivirus_attention,
+                "attentionSummary": _antivirus_summary(antivirus_attention),
                 "healthyPostureEndpoints": status_summary["malwareProtection"].get("PASS", 0),
                 "activeProductCounts": dict(sorted(Counter(
                     item["malwareProtection"]["active_product"]
@@ -471,7 +482,6 @@ class UnifiedReportGenerator:
             "software": software,
             "softwareIntelligence": software_intelligence,
             "softwareMatrix": software_matrix,
-            "priorityActions": priority_actions,
             "softwareSecurity": software_security,
             "softwareInventory": inventory,
             "passwordPolicySummary": _password_policy_summary(endpoints),
@@ -511,8 +521,7 @@ class UnifiedReportGenerator:
                 ),
                 "limitations": (
                     "Controls requiring elevated access remain coverage gaps and "
-                    "are not converted into failures. Active Validation was not run. "
-                    "Software vulnerability evaluation scope is reported independently from core passive coverage."
+                    "are not converted into failures. Active Validation was not run."
                 ),
             },
             "integrity": {
@@ -591,6 +600,19 @@ class UnifiedReportGenerator:
             "schemaVersion": "intelligence-worklist-1.1", "generatedAt": model["generatedAt"],
             "families": model["intelligenceWorklist"],
             "coverageBridge": model["cveCoverageBridge"],
+            "softwareVulnerabilityEvaluation": model["softwareVulnerabilityEvaluation"],
+            "softwareIntelligence": model["softwareIntelligence"],
+            "lifecycle": {key: model["software"][key] for key in (
+                "lifecycleAssessed", "lifecycleScope", "lifecycleInventoryEndpoints", "unsupportedCount",
+            )},
+            "kevCheck": model["cve"]["kevCheck"],
+            "providerCoverage": model["cve"]["providerCoverage"],
+            "productDiscoveryCoverage": model["cve"]["productDiscoveryCoverage"],
+            "endpoints": [
+                {"endpoint": endpoint["displayName"], "kevCheck": endpoint["cveSummary"].get("kevCheck", {}),
+                 "providers": endpoint["cveSummary"].get("providerCoverage", [])}
+                for endpoint in model["endpoints"]
+            ],
         })
         self.storage.write_json(
             assessment_id,
@@ -1708,12 +1730,56 @@ def _antivirus_attention(endpoints):
         status = posture.get("status") or "NOT_EVALUATED"
         reason = posture.get("reason")
         if status == "PASS":
-            if not (posture.get("freshness_conflict") or posture.get("registration_conflict")):
+            if not (posture.get("freshness_conflict") or posture.get("registration_conflict")
+                    or posture.get("freshness_status") in {"OUT_OF_DATE", "SOURCE_CONFLICT"}):
                 continue
             status, reason = "PARTIAL", "Antivirus evidence sources disagree."
+        action = actions.get(status, actions["PARTIAL"])
+        freshness = posture.get("freshness_status")
+        defender = "defender" in str(posture.get("active_product") or "").casefold()
+        if posture.get("freshness_conflict") or freshness == "SOURCE_CONFLICT":
+            category = "conflict"
+            direct = str(posture.get("signature_status") or "UNKNOWN").replace("_", " ").lower()
+            center = str(posture.get("security_center_signature_status") or "UNKNOWN").replace("_", " ").lower()
+            reason = (f"Microsoft Defender security intelligence reports {direct}. "
+                      f"Windows Security Center reports {center}. The freshness results disagree.")
+            action = "Verify the current security intelligence in Microsoft Defender and refresh the Windows Security Center status."
+        elif defender and freshness == "OUT_OF_DATE":
+            category = "outdated"
+            reason = "Microsoft Defender security intelligence is outdated."
+            action = "Update Microsoft Defender security intelligence."
+        elif status == "NOT_EVALUATED" or (freshness == "UNKNOWN" and status == "PARTIAL"
+                                           and not posture.get("registration_conflict")):
+            category = "missing"
+            reason = reason or "Antivirus evidence is missing."
+        else:
+            category = "other"
         rows.append(dict(name=endpoint["displayName"], anchor=endpoint["anchorId"], status=status,
-                         reason=reason, action=actions.get(status, actions["PARTIAL"])))
+                         reason=reason, action=action, category=category, product=posture.get("active_product"),
+                         productVersion=posture.get("product_version"), engineVersion=posture.get("engine_version"),
+                         intelligenceVersion=posture.get("signature_version"), updated=posture.get("signature_updated_at")))
     return rows
+
+
+def _antivirus_summary(rows):
+    """Count each assessed device once, using its recorded antivirus finding."""
+    counts = Counter(row["category"] for row in rows)
+    messages = []
+    for category, message in (
+        ("outdated", "outdated Defender security intelligence"),
+        ("conflict", "Windows sources disagree about freshness"),
+        ("missing", "missing antivirus evidence"),
+        ("other", "an antivirus finding requiring review"),
+    ):
+        count = counts[category]
+        if not count:
+            continue
+        devices = "1 device" if count == 1 else f"{count} devices"
+        if category == "conflict":
+            messages.append(f"On {devices}, {message}.")
+        else:
+            messages.append(f"{devices} {'has' if count == 1 else 'have'} {message}.")
+    return " ".join(messages)
 
 
 def _password_policy_summary(endpoints):
@@ -2410,7 +2476,7 @@ def _aggregate_software(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
         for row in endpoint.get("softwareResults", [])
     ]
     lifecycle_rows = [
-        row for endpoint in endpoints
+        (endpoint, row) for endpoint in endpoints
         for row in _deduplicated_software_instances(endpoint.get("softwareResults", []))
         if row.get("componentScope", {}).get("classification") not in {"PACKAGING_ARTIFACT", "VERIFIED_COVERED_COMPONENT"}
     ]
@@ -2419,13 +2485,15 @@ def _aggregate_software(endpoints: list[dict[str, Any]]) -> dict[str, Any]:
         "lifecycleScope": len(lifecycle_rows),
         "lifecycleAssessed": sum(
             row.get("lifecycleStatus") in {"SUPPORTED", "OUT_OF_SUPPORT", "NEARING_END_OF_SUPPORT"}
-            for row in lifecycle_rows
+            for _, row in lifecycle_rows
         ),
         "lifecycleInventoryEndpoints": sum(bool(endpoint.get("softwareResults")) for endpoint in endpoints),
-        "unsupportedCount": sum(
-            1 for row in lifecycle_rows
-            if row.get("lifecycleStatus") == "OUT_OF_SUPPORT"
-        ),
+        "unsupportedCount": sum(row.get("lifecycleStatus") == "OUT_OF_SUPPORT" for _, row in lifecycle_rows),
+        "unsupportedInstallations": [
+            {"endpoint": endpoint.get("displayName"), "anchor": endpoint.get("anchorId"),
+             "software": _product_label(row), "version": _customer_version(row)}
+            for endpoint, row in lifecycle_rows if row.get("lifecycleStatus") == "OUT_OF_SUPPORT"
+        ],
         "nearingEndOfSupportCount": sum(
             1 for row in rows
             if row.get("lifecycleStatus") == "NEARING_END_OF_SUPPORT"

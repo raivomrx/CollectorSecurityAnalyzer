@@ -122,7 +122,7 @@ class LabUiContractTests(unittest.TestCase):
             ROOT / "csa_lab" / "templates" / "unified.css"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("CVE analysis not fully evaluated", template)
+        self.assertNotIn("CVE analysis not fully evaluated", template)
         self.assertIn("Identified CVEs for review", template)
         self.assertNotIn("<span>Confirmed CVEs</span>", template)
         self.assertNotIn("<span>Possible CVEs</span>", template)
@@ -983,7 +983,8 @@ class UnifiedReportTests(Sprint5TestCase):
             self.assertIn(f'href="#{anchor}"', html)
         self.assertIn("<details", html)
         self.assertIn("Standard Privileges Assessment", html)
-        self.assertIn("Software vulnerability assessment NOT EVALUATED", html)
+        self.assertNotIn("Software vulnerability assessment", html)
+        self.assertNotIn("Known Exploited Vulnerabilities", html)
         self.assertIn("control results", html)
         self.assertEqual(first_model["endpoints"][0]["displayName"], "Endpoint 01")
         self.assertEqual(

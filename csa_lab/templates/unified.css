@@ -219,22 +219,13 @@ h3 { font-size: 18px; }
 }
 .primary-metrics .metric { min-height: 142px; display: grid; grid-template-rows: auto 1fr auto; align-items: start; }
 .primary-metrics .metric strong { align-self: center; }
-.priority-actions { list-style: none; padding: 0; margin: 0 0 12px; }
-.priority-actions li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 2fr);
-  gap: 16px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-  overflow-wrap: anywhere;
-  break-inside: avoid;
-}
-.priority-actions li:first-child { border-top: 3px solid var(--accent); }
-.priority-actions a { font-weight: 600; }
-.coverage-summary { margin: 18px 0; }
-@media screen and (max-width: 760px) {
-  .priority-actions li { grid-template-columns: 1fr; gap: 5px; }
-}
+.metric, .remediation-table td, .finding, .antivirus-detail { overflow-wrap: anywhere; min-width: 0; }
+.antivirus-detail { padding: 14px 0; border-top: 1px solid var(--border); }
+.antivirus-detail p { margin: 6px 0; }
+.antivirus-detail dl { margin: 8px 0; }
+.antivirus-detail dt { color: var(--muted); }
+.antivirus-detail dd { margin: 0; }
+.finding-actions a { display: inline-block; margin-right: 12px; }
 .metric span { display: block; color: var(--muted); }
 .metric strong { display: block; margin-top: 8px; font-size: 27px; overflow-wrap: break-word; }
 .metric strong.metric-state { font-size: 20px; line-height: 1.25; }
@@ -484,7 +475,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .report-nav ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (max-width: 768px) {
+@media screen and (max-width: 768px) {
   #contents-toggle { display: inline-block; }
   .report-nav:not(.contents-open) ol { display: none; }
   .responsive-cards, .responsive-cards tbody, .responsive-cards tr, .responsive-cards td { display: block; width: 100%; }
@@ -497,6 +488,13 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .software-matrix > tbody > .expanded-cve-details > td::before { content: none; }
   .vulnerability-guidance { grid-template-columns: 1fr; }
   .cve-detail-grid { grid-template-columns: 1fr; }
+  .remediation-table, .remediation-table tbody, .remediation-table tr, .remediation-table td { display: block; width: 100%; }
+  .remediation-table { min-width: 0; }
+  .remediation-table thead { display: none; }
+  .remediation-table tr { padding: 12px; border: 1px solid var(--border); margin: 12px 0; }
+  .remediation-table td { padding: 6px 0; border: 0; }
+  .remediation-table td::before { content: attr(data-label); display: block; font-weight: 600; color: var(--muted); }
+  .remediation-table td:first-child::before { content: none; }
 }
 
 @media (max-width: 520px) {
@@ -512,7 +510,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
 }
 
 @media print {
-  :root { --bg: white; --surface: white; --surface-muted: #f1f1f1; --text: black; --muted: #333; --border: #aaa; --report-content-size: 10pt; }
+  :root, html[data-theme="dark"] { --bg: white; --surface: white; --surface-muted: #f1f1f1; --text: black; --muted: #333; --border: #aaa; --report-content-size: 10pt; }
   body { background: white; font-size: 10pt; }
   .no-print, .back-top { display: none !important; }
   .report-header { min-height: 0; background: white; color: black; padding: 0 0 18px; border-bottom: 2px solid black; }
@@ -522,7 +520,17 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .collapsible-section > summary { padding-top: 18px; }
   .collapsible-section > .section-content { padding-bottom: 0; }
   #executive { break-before: auto; }
-  .finding, table, details, .metric, .chart { break-inside: avoid; }
+  .finding, .antivirus-detail, tr, .metric, .chart { break-inside: avoid; }
+  .primary-metrics, .secondary-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .secondary-metrics { display: grid; }
+  .table-scroll { overflow: visible; }
+  .remediation-table { table-layout: fixed; min-width: 0; }
+  .remediation-table th:nth-child(n) { min-width: 0; width: auto; }
+  .remediation-table td { overflow-wrap: anywhere; }
+  .report-header .classification, .report-header .product-name { color: black; }
+  .metric strong { font-size: 16pt; }
+  .primary-metrics .metric { min-height: 0; padding: 10px; }
+  .metric { padding: 10px; }
   details.print-open > *:not(summary) { display: block !important; }
   .expanded-cve-details.hidden { display: table-row !important; }
   summary { list-style: none; }

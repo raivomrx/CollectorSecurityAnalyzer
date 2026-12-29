@@ -190,8 +190,10 @@ class InstallationIdentityTests(TestCase):
         self.assertEqual((bridge["kpiA"]["completed"], bridge["kpiA"]["total"]), (2, 3))
         self.assertEqual(model["softwareIntelligence"]["uniqueProductVersions"], 1)
         self.assertEqual(model["softwareVulnerabilityEvaluation"]["ratio"], "2 of 3 eligible software instances")
-        self.assertIn("2 of 3", html)
-        self.assertIn("<strong>2 / 3</strong>", html)
+        self.assertNotIn("2 of 3 eligible software instances", html)
+        self.assertNotIn("Software coverage", html)
+        worklist = case.storage.read_json(aid, "reports", "unified", "intelligence-worklist.json")
+        self.assertEqual(worklist["coverageBridge"], bridge)
         self.assertEqual(model["cve"]["confirmedUniqueCves"], 1)
         self.assertEqual(model["cve"]["confirmedProductCveRelationships"], 2)
         anchors = {row["softwareAnchor"] for row in model["cve"]["relationships"]}

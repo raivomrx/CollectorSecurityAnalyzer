@@ -259,7 +259,7 @@ class ReportSemanticsTests(Sprint5TestCase):
             section = html.split('id="' + left + '"', 1)[1].split('id="' + right + '"', 1)[0]
             self.assertNotIn("CVE-001", section)
             self.assertNotIn("known vulnerability assessment", section.lower())
-        self.assertIn("aggregate control, not a CVE identifier", html)
+        self.assertNotIn("aggregate control, not a CVE identifier", html)
 
     def test_console_client_views_also_exclude_the_generic_control(self):
         reports = ConsoleReportGenerator(self.storage)

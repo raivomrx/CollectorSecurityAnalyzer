@@ -41,7 +41,10 @@ class ExecutiveSimplificationTests(unittest.TestCase):
             endpoints.append({"displayName": name, "anchorId": name.lower(), "malwareProtection": _malware_protection_detail(findings)})
         attention = _antivirus_attention(endpoints)
         self.assertEqual([(row["name"], row["status"]) for row in attention], list((name, status) for name, status, _ in statuses[1:]))
-        self.assertIn("Verify the unresolved checks", attention[1]["action"])
+        self.assertIn("Windows Security Center", attention[1]["reason"])
+        self.assertEqual(attention[2]["category"], "missing")
+        self.assertNotIn("outdated", attention[2]["reason"].lower())
+        self.assertNotIn("Update Microsoft Defender", attention[2]["action"])
         self.assertNotIn("restore", attention[2]["action"].lower())
         self.assertTrue(endpoints[2]["malwareProtection"]["active_protection_confirmed"])
 
@@ -146,4 +149,5 @@ class ExecutiveSimplificationTests(unittest.TestCase):
                 ]}])
                 partial = html.render(model=data, **options).split('<section id="executive"', 1)[1].split("</section>", 1)[0]
                 self.assertIn("Software outside vendor support</span><strong>0</strong>", partial)
-                self.assertIn("Support status established for 1 / 2 independent software installations", partial)
+                self.assertNotIn("Support status established", partial)
+                self.assertIn('href="#unsupported-software"', partial)

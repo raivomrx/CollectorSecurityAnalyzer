@@ -224,10 +224,13 @@ class ExposureHtmlTests(Sprint5TestCase):
             "Vulnerable App": "1 confirmed", "Mixed Vulnerable": "1 confirmed", "Partial confirmed": "36 confirmed",
         })
         self.assertIn("10 software product/version entries across 2 endpoints", table)
-        worklist = table.split('id="technical-worklist"', 1)[1]
+        self.assertNotIn("technical-worklist", html)
+        worklist = self.storage.read_json(self.assessment.assessment_id, "reports", "unified", "intelligence-worklist.json")
+        gaps = [gap for family in worklist["families"] for gap in family["instanceGaps"]]
         for name in ("Possible App", "Provider Failure", "Partial confirmed", "Mixed Clean"):
-            self.assertIn(name, worklist)
-        self.assertIn("CVE-2026-10036", worklist)
+            self.assertIn(name, table.split('id="software-inventory"', 1)[1])
+            self.assertIn(name, {gap["product"] for gap in gaps})
+        self.assertIn("CVE-2026-10036", {c["cveId"] for gap in gaps for c in gap["candidates"]})
         self.assertNotIn("normalized products", table)
 
     def test_single_endpoint_summary_uses_singular(self):

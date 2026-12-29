@@ -221,8 +221,10 @@ class Audit3EnrichmentTests(unittest.TestCase):
         stored["cveAnalysisStatus"] = stored["cveSummary"]["status"]
         case.storage.write_json(aid, ("findings", filename), stored)
         lab = UnifiedReportGenerator(case.storage).generate(aid).read_text(encoding="utf-8")
+        self.assertIn("1 found · incomplete", cli)
+        self.assertIn("1 found", lab)
+        self.assertNotIn("1 found · incomplete", lab)
         for html in (cli, lab):
-            self.assertIn("1 found · incomplete", html)
             self.assertIn("source conflict", html.casefold())
         self.assertIn("Verify applicability of a CISA KEV vulnerability", lab)
 

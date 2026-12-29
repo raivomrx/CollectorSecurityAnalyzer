@@ -221,9 +221,13 @@ class ReportClarityTests(Sprint5TestCase):
         html = report.read_text(encoding="utf-8")
         self.assertIn("<strong>1 / 2</strong>", html)
         self.assertIn("0 confirmed protected / 2 unresolved", html)
-        self.assertIn("Software lifecycle NOT EVALUATED", html)
-        self.assertIn("171/200 eligible instances incomplete", html)
-        self.assertIn("231 affected software-version/CVE relationships", html)
+        self.assertNotIn("Software lifecycle NOT EVALUATED", html)
+        self.assertNotIn("171/200 eligible instances incomplete", html)
+        self.assertNotIn("231 affected software-version/CVE relationships", html)
+        technical = json.loads((report.parent / "intelligence-worklist.json").read_bytes())
+        self.assertEqual(technical["softwareVulnerabilityEvaluation"]["notFullyEvaluatedInstances"], 171)
+        self.assertEqual(technical["kevCheck"], model["cve"]["kevCheck"])
+        self.assertEqual(technical["providerCoverage"], model["cve"]["providerCoverage"])
         self.assertIn("No capture or relay was performed", html)
         self.assertIn("õäöü", html)
         index = LinkIndex()
@@ -234,6 +238,87 @@ class ReportClarityTests(Sprint5TestCase):
         self.assertEqual("sha256:" + hashlib.sha256(report.read_bytes()).hexdigest(), sidecar["reportDigest"])
         self.assertNotEqual("sha256:" + hashlib.sha256(report.read_bytes() + b"changed").hexdigest(), sidecar["reportDigest"])
         self.assertTrue(all(row["relatedFindingLinks"] for row in model["remediationPlan"]))
+
+    def test_customer_metrics_and_technical_worklist_use_the_same_two_devices(self):
+        def software(endpoint):
+            rows = []
+            for index in range(64):
+                number = endpoint * 64 + index
+                if index < 17:
+                    count = 20 if endpoint * 17 + index < 8 else 19
+                    matches = ("AFFECTED",) * count + ("NOT_EVALUATED",)
+                    row = analyzed_product(f"Fixture {number}", terminal="PARTIAL", matches=matches)
+                    for offset, detail in enumerate(row["cveDetails"][:-1]):
+                        detail.update(cveId=f"CVE-2099-{10000 + 20 * number + offset}",
+                                      cisaKev=number < 3 and offset == 0)
+                elif index < 20:
+                    row = analyzed_product(f"Fixture {number}")
+                else:
+                    row = analyzed_product(f"Fixture {number}", terminal="NOT_EVALUATED")
+                row["lifecycleStatus"] = ("OUT_OF_SUPPORT" if number < 6 else
+                                          "SUPPORTED" if number < 9 else "NOT_EVALUATED")
+                if index >= 62:
+                    row["componentScope"] = {"classification": "PACKAGING_ARTIFACT"}
+                rows.append(row)
+            return rows
+
+        with mock.patch(__name__ + ".clarity_software", side_effect=software):
+            generator = prepare_clarity_report(self)
+        aid = self.assessment.assessment_id
+        for index in range(2):
+            name = f"SUB-CLARITY-{index}.json"
+            findings = self.storage.read_json(aid, "findings", name)
+            summary = findings["cveSummary"]
+            summary.update(cveEligibleProducts=64, successfullyEvaluatedProducts=3,
+                           notEvaluatedProducts=61, coveragePercent=4.7,
+                           kevCheck={"state": "PARTIAL", "checked": 327, "eligible": 327,
+                                     "catalogueState": "COMPLETE"})
+            av = next(item["finding"]["evidence"] for item in findings["findings"]
+                      if item["finding"]["rule_id"] == "AV-001")
+            av.update(product_version="4.1", engine_version="1.2", signature_version=f"1.3.{index}")
+            if index == 0:
+                av.update(freshness_conflict=False, freshness_status="OUT_OF_DATE", signature_status="OUT_OF_DATE")
+            else:
+                av.update(signature_status="UP_TO_DATE", security_center_signature_status="OUT_OF_DATE")
+            self.storage.write_json(aid, ("findings", name), findings)
+
+        model = generator.build_model(aid)
+        report = generator.generate(aid)
+        html = report.read_text(encoding="utf-8")
+        executive = html.split('<section id="executive"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("1 device has outdated Defender security intelligence. On 1 device, Windows sources disagree about freshness.", executive)
+        for level in ("critical", "high"):
+            self.assertIn(f'data-activate-finding-filter="{level}"', executive)
+            self.assertIn(f'{level.title()} findings</span><strong>{model["risk"][level + "Findings"]}</strong>', executive)
+        self.assertEqual(html.count("34 installations with CVE review or remediation"), 2)
+        self.assertEqual(html.count("Identified CVEs for review</span><strong>654</strong>"), 2)
+        self.assertIn("3 found", executive)
+        self.assertIn("Software outside vendor support</span><strong>6</strong>", executive)
+        for label in ("6 of 128", "6 / 128", "4.7%", "9 / 124", "Not fully evaluated",
+                      "Software coverage", "Coverage details", "Support status established", "incomplete",
+                      "Priority actions for", "Core passive evidence coverage", "Critical / High findings"):
+            self.assertNotIn(label.lower(), html.lower())
+        for device in model["endpoints"]:
+            detail = html.split(f'<h4><a href="#{device["anchorId"]}">{device["displayName"]}</a>', 1)[1].split("</article>", 1)[0]
+            self.assertIn("Engine version", detail)
+            self.assertIn("Security intelligence version", detail)
+            if device["malwareProtection"]["freshness_conflict"]:
+                self.assertIn("Windows Security Center reports out of date", detail)
+                self.assertNotIn("Update Microsoft Defender security intelligence.", detail)
+            else:
+                self.assertIn("Update Microsoft Defender security intelligence.", detail)
+        technical = json.loads((report.parent / "intelligence-worklist.json").read_bytes())
+        self.assertEqual(technical["softwareVulnerabilityEvaluation"]["ratio"], "6 of 128 eligible software instances")
+        self.assertEqual(technical["kevCheck"]["checked"], 654)
+        self.assertEqual(technical["lifecycle"]["lifecycleAssessed"], 9)
+        self.assertEqual(technical["lifecycle"]["lifecycleScope"], 124)
+        self.assertEqual(len(model["cve"]["cisaKevCveIds"]), 3)
+        p1 = {key for row in model["remediationPlan"] if row["priority"] == "P1" for key in row["relatedFindings"]}
+        self.assertTrue(set(model["cve"]["cisaKevCveIds"]) <= p1)
+        links = LinkIndex()
+        links.feed(html)
+        self.assertEqual(len(links.ids), len(set(links.ids)))
+        self.assertFalse(set(links.links) - set(links.ids))
 
     def test_priority_targets_are_bound_to_the_actual_installed_version(self):
         original = clarity_software
@@ -260,10 +345,10 @@ class ReportClarityTests(Sprint5TestCase):
         model = generator.build_model(aid)
         first, second = sorted(model["endpoints"], key=lambda endpoint: endpoint["submissionId"])
         plan = model["remediationPlan"]
-        self.assertEqual(len(model["priorityActions"]), 5)
+        self.assertGreater(len(plan), 5)
         self.assertGreaterEqual(sum(action.get("knownExploited", False) for action in plan), 7)
         self.assertTrue(all(action["priority"] == "P1" for action in plan if action.get("knownExploited")))
-        self.assertTrue(model["priorityActions"][0]["knownExploited"])
+        self.assertTrue(plan[0]["knownExploited"])
         shared, = [action for action in plan if "CVE-2099-70000" in action["relatedFindings"]
                    and len(action["targets"]) == 2]
         self.assertEqual(shared["owner"], "Customer")
@@ -271,15 +356,19 @@ class ReportClarityTests(Sprint5TestCase):
                          {first["anchorId"]: "2.4.2", second["anchorId"]: "2.4.3"})
         html = generator.generate(aid).read_text(encoding="utf-8")
         summary = html.split('<section id="executive"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Priority actions for 2 assessed computers", summary)
-        self.assertEqual(summary.count('class="coverage-summary"'), 1)
-        self.assertNotIn("CVE analysis not fully evaluated", summary)
-        self.assertIn("CVE analysis not fully evaluated", html.split('id="software-evaluation-help"')[1])
+        self.assertNotIn("Priority actions for", summary)
+        self.assertNotIn("View all", summary)
+        self.assertNotIn("software-evaluation-help", html)
+        self.assertNotIn("CVE analysis not fully evaluated", html)
+        self.assertIn('href="#remediation"', html)
+        self.assertIn(f'href="#{shared["anchorId"]}"', html)
+        self.assertIn(f'id="{shared["anchorId"]}"', html)
+        self.assertTrue(all(f'id="{row["anchorId"]}"' in html for row in plan))
         for device, version in ((first, "2.4.2"), (second, "2.4.3")):
             name, anchor = device["displayName"], device["anchorId"]
-            self.assertIn(f'<a href="#{anchor}">{name}</a> · Fixture Product 000 {version}', summary)
+            self.assertIn(f'<a href="#{anchor}">{name}</a> · Fixture Product 000 {version}', html)
         self.assertIn("https://www.cve.org/CVERecord?id=CVE-2099-70000", html)
-        self.assertIn("CISA KEV", summary)
+        self.assertIn("CISA Known Exploited Vulnerabilities (KEV)", summary)
 
     def test_scaled_offline_report_keeps_unique_ids_and_escapes_values(self):
         generator = prepare_clarity_report(self)

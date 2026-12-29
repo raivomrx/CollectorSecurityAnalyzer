@@ -407,8 +407,8 @@ class SoftwareCoverageReportTests(unittest.TestCase):
         self.assertEqual(coverage["uniqueCveEvaluated"], 1)
         self.assertEqual(coverage["coveragePercent"], 100.0)
 
-    def test_unified_template_exposes_coverage_and_source_links(self) -> None:
-        """Customer report must expose coverage plus NVD/vendor references."""
+    def test_unified_template_exposes_source_links_without_coverage_metrics(self) -> None:
+        """Customer report keeps the source links with the findings."""
 
         template = (
             ROOT / "csa_lab" / "templates" / "unified.html"
@@ -420,7 +420,7 @@ class SoftwareCoverageReportTests(unittest.TestCase):
             "Reliably identified",
             "Software not yet fully identified for vulnerability analysis",
         ):
-            self.assertIn(label, template)
+            self.assertNotIn(label, template)
         for label in ("Source trust", "cve.nvdUrl", "cve.references"):
             self.assertIn(label, software_template)
 

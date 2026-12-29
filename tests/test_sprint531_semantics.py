@@ -175,12 +175,11 @@ class Sprint531ReportTests(Sprint5TestCase):
             details = html.split(f'id="{endpoint["anchorId"]}"', 1)[1].split('<h3>Assessment Limitations', 1)[0]
             self.assertIn(f'>{label}</span>', details)
         self.assertEqual(model["softwareVulnerabilityEvaluation"]["percent"], 12.9)
-        self.assertIn("11 of 85 eligible software instances", html)
-        self.assertIn("74 CVE-eligible software instances were not fully evaluated", html)
-        self.assertIn("does not mean that those products are vulnerable", html)
-        self.assertIn("does not represent the percentage of all CVEs discovered", html)
-        self.assertIn('id="software-evaluation-help" tabindex="0"', html)
-        self.assertIn('aria-describedby="software-evaluation-help"', html)
+        self.assertNotIn("11 of 85 eligible software instances", html)
+        self.assertNotIn("74 CVE-eligible software instances were not fully evaluated", html)
+        self.assertNotIn("software-evaluation-help", html)
+        worklist = self.storage.read_json(self.assessment.assessment_id, "reports", "unified", "intelligence-worklist.json")
+        self.assertEqual(worklist["softwareVulnerabilityEvaluation"], model["softwareVulnerabilityEvaluation"])
         self.assertNotIn("cve coverage", html.lower())
 
 

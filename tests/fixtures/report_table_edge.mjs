@@ -116,16 +116,42 @@ try {
     if (mode !== '--measure-only') {
         await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         const priority = await evaluate(`(() => {
-            const first = document.querySelector('.priority-actions li a');
+            const first = document.querySelector('#remediation .affected-endpoints a');
             const target = first && document.getElementById(first.hash.slice(1));
             if (!target || !target.matches('details.endpoint')) return false;
             target.open = false;
             first.click();
             return first.textContent.trim() === target.querySelector('summary span').textContent.trim();
         })()`);
-        assert.ok(priority, 'Priority action does not identify an assessed endpoint');
+        assert.ok(priority, 'Remediation action does not identify an assessed endpoint');
         await delay(100);
         assert.ok(await evaluate("document.querySelector(location.hash)?.open"));
+        for (const severity of ['critical', 'high']) {
+            const filter = await evaluate(`(() => {
+                document.querySelector('[data-activate-finding-filter="${severity}"]').click();
+                const cards = [...document.querySelectorAll('#priority .finding')];
+                return cards.every(card => card.classList.contains('hidden') === (card.dataset.severity !== '${severity}'))
+                    && !!document.querySelector('#priority [data-filter="${severity}"][aria-pressed=true]')
+                    && [...document.querySelectorAll('.remediation-row')].every(row => !row.classList.contains('hidden'));
+            })()`);
+            assert.ok(filter, 'Incorrect severity filter or missing remediation rows');
+        }
+        await evaluate("document.querySelector('#priority [data-filter=all]').click()");
+        assert.ok(await evaluate("!document.querySelector('.priority-actions, #technical-worklist, #software-evaluation-help')"));
+        for (const width of [390, 1440]) {
+            await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+            for (const theme of ['light', 'dark']) {
+                const fits = await evaluate(`(() => {
+                    const select = document.getElementById('theme-select');
+                    select.value = '${theme}';
+                    select.dispatchEvent(new Event('change'));
+                    return [...document.querySelectorAll('#executive .metric, .remediation-row, .finding-actions')]
+                        .every(item => item.scrollWidth <= item.clientWidth + 1 &&
+                            item.getBoundingClientRect().right <= innerWidth + 1);
+                })()`);
+                assert.ok(fits, 'Cards or actions overflow at ' + width + ' in ' + theme);
+            }
+        }
         const behavior = await evaluate(`(() => {
             const table = document.querySelector('.software-overview > table');
             const rows = [...table.querySelectorAll('[data-matrix-row]')];

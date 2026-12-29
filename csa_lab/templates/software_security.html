@@ -1,6 +1,18 @@
 <span id="software-matrix" tabindex="-1"></span>
 <p>{{ model.softwareInventory|length }} software product/version entries across {{ model.scope.endpointsAssessed }} {{ "endpoint" if model.scope.endpointsAssessed == 1 else "endpoints" }}</p>
-<p>{{ model.softwareSecurity|length }} entries have a verified CVE result. See the <a href="#software-inventory">inventory</a> and <a href="#technical-worklist">technical worklist</a> for unresolved checks.</p>
+<p><a href="#software-inventory">View the software inventory by endpoint</a></p>
+{% if model.software.lifecycleAssessed %}
+<details id="unsupported-software">
+  <summary>Software outside vendor support</summary>
+  <div class="table-scroll">
+    <table><thead><tr><th>Software</th><th>Installed version</th><th>Endpoint</th></tr></thead><tbody>
+      {% for item in model.software.unsupportedInstallations %}
+      <tr><td>{{ item.software }}</td><td>{{ item.version }}</td><td><a href="#{{ item.anchor }}">{{ item.endpoint }}</a></td></tr>
+      {% else %}<tr><td colspan="3">No software outside vendor support was identified.</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+</details>
+{% endif %}
 <div class="filter-bar no-print" role="group" aria-label="Software filters">
   {% for title, value in [("All software", "all-software"), ("Vulnerable", "vulnerable"), ("Review applicability", "review-applicability"), ("Critical", "critical"), ("High", "high"), ("Known exploited", "known-exploited"), ("End of support", "end-of-support"), ("Remote access", "remote-access"), ("Only differences", "only-differences")] %}
   <button type="button" class="matrix-filter{% if loop.first %} active{% endif %}" data-matrix-filter="{{ value }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">{{ title }}</button>
@@ -20,14 +32,14 @@
       <td data-label="Endpoints">{% for name in item.installations|selectattr("confirmed" if item.confirmed else "evaluatedZero")|map(attribute="endpoint")|unique %}<a href="#{{ item.endpoints[name] }}">{{ name }}</a>{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
       <td data-label="CVE status">{{ item.cveStatus }}</td>
       <td data-label="Highest severity">{% if item.detected %}<span class="severity severity-{{ item.highestSeverity|lower }}">{{ item.highestSeverity }}</span>{% if item.highestCvss is not none %} <span>CVSS {{ item.highestCvss }}</span>{% endif %}{% else %}&mdash;{% endif %}</td>
-      <td data-label="CISA KEV">{% if item.knownExploited %}{{ item.knownExploited }}{% else %}&mdash;{% endif %}</td>
+      <td data-label="CISA KEV">{% if item.knownExploited %}{{ item.knownExploited }} found{% else %}&mdash;{% endif %}</td>
       <td data-label="Vendor support">{{ item.lifecycle|join(", ") }}</td>
-      <td data-label="Recommended action">{% if item.actions|length == 1 %}<a href="#{{ item.actions[0].anchor }}">{{ item.actions[0].label }}</a>{% elif item.actions %}<details class="compact-disclosure"><summary>View {{ item.actions|length }} actions</summary><ul class="software-actions">{% for action in item.actions %}<li><a href="#{{ action.anchor }}">{{ action.label }}</a></li>{% endfor %}</ul></details>{% elif item.coverage != ['COMPLETED'] %}Complete assessment{% else %}&mdash;{% endif %}</td>
+      <td data-label="Recommended action">{% if item.actions|length == 1 %}<a href="#{{ item.actions[0].anchor }}">{{ item.actions[0].label }}</a>{% elif item.actions %}<details class="compact-disclosure"><summary>View {{ item.actions|length }} actions</summary><ul class="software-actions">{% for action in item.actions %}<li><a href="#{{ action.anchor }}">{{ action.label }}</a></li>{% endfor %}</ul></details>{% else %}&mdash;{% endif %}</td>
     </tr>
     <tr id="{{ detail_id }}" class="expanded-cve-details hidden" data-cve-detail-row><td colspan="8">
-      <details class="installation-comparison"><summary>Installations and assessment status</summary>
-        <table><thead><tr><th>Endpoint</th><th>Architecture and scope</th><th>CVE evaluation</th><th>Lifecycle</th></tr></thead><tbody>
-        {% for installation in item.installations %}<tr><td>{% if model.options.includeEndpointDetails %}<a href="#{{ installation.anchor }}">{{ installation.endpoint }}</a>{% else %}{{ installation.endpoint }}{% endif %}</td><td>{{ installation.architecture or "Unknown" }} · {{ installation.scope or "Unknown" }}</td><td>{{ installation.coverage|replace('_', ' ') }}</td><td>{{ installation.lifecycle|replace('_', ' ') }}</td></tr>{% endfor %}
+      <details class="installation-comparison"><summary>Installed copies</summary>
+        <table><thead><tr><th>Endpoint</th><th>Architecture and scope</th><th>Lifecycle</th></tr></thead><tbody>
+        {% for installation in item.installations %}<tr><td>{% if model.options.includeEndpointDetails %}<a href="#{{ installation.anchor }}">{{ installation.endpoint }}</a>{% else %}{{ installation.endpoint }}{% endif %}</td><td>{{ installation.architecture or "Unknown" }} · {{ installation.scope or "Unknown" }}</td><td>{{ installation.lifecycle|replace('_', ' ') }}</td></tr>{% endfor %}
         </tbody></table>
       </details>
       {% for installation in item.installations if installation.evaluatedZero %}
@@ -60,34 +72,15 @@
         {% if cve.references or cve.hasNvdEvidence %}<details><summary>Advisory references</summary><ul class="advisory-links">{% if cve.hasNvdEvidence %}<li><a href="{{ cve.nvdUrl }}">NVD record</a></li>{% endif %}{% for url in cve.references if not cve.hasNvdEvidence or url != cve.nvdUrl %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ul></details>{% endif %}
       </article>{% endfor %}</div>{% endif %}
     </td></tr>
-  {% else %}<tr><td colspan="8">No verified CVE results yet. See the software inventory and technical worklist.</td></tr>{% endfor %}</tbody>
+  {% else %}<tr><td colspan="8">No verified CVE results are available. See the software inventory.</td></tr>{% endfor %}</tbody>
 </table></div>
 <details id="software-inventory"><summary>Software inventory by endpoint</summary>
   <table><thead><tr><th>Software</th><th>Installed version</th><th>Endpoint</th><th>Architecture and scope</th></tr></thead><tbody>
   {% for item in model.softwareInventory %}{% for installation in item.installations %}
     <tr{% if installation.get("inventoryAnchor") and loop.first %} id="{{ installation.inventoryAnchor }}"{% endif %}>
-      <td>{{ item.software }}</td><td>{{ item.version }}</td><td>{{ installation.endpoint }}</td>
+      <td>{{ item.software }}</td><td>{{ item.version }}</td><td><a href="#{{ item.endpoints[installation.endpoint] }}">{{ installation.endpoint }}</a></td>
       <td>{{ installation.architecture or "Unknown" }} · {{ installation.scope or "Unknown" }}</td>
     </tr>
   {% endfor %}{% endfor %}
   </tbody></table>
-</details>
-<details id="technical-worklist"><summary>Technical worklist for unresolved installations</summary>
-  <table><thead><tr><th>Endpoint</th><th>Software</th><th>Version</th><th>Missing evidence</th><th>Owner</th><th>Next action</th></tr></thead>
-  <tbody>{% for family in model.intelligenceWorklist %}{% for gap in family.instanceGaps %}
-    <tr><td>{{ gap.endpoint }}</td><td>{{ gap.product }}</td><td>{{ gap.version }}</td>
-      <td>{{ gap.missingEvidence }}<br><small>{{ gap.terminalReasonCode }}</small>
-        {% if gap.sourceLookups %}<details><summary>Source checks</summary>
-          {% for source in gap.sourceLookups if source.status != "NOT_ATTEMPTED" %}
-          <p>{{ source.provider }} · {{ source.status }} · {{ source.reason|default("", true) }} {{ source.revision|default("") }} {{ source.snapshotAt|default("") }}</p>
-          {% endfor %}
-        </details>{% endif %}
-        {% if gap.candidates %}<details><summary>{{ gap.candidates|length }} candidates</summary>
-        {% for candidate in gap.candidates %}<p><a href="https://www.cve.org/CVERecord?id={{ candidate.cveId }}">{{ candidate.cveId }}</a> · {{ candidate.reasonCode }}. {{ candidate.reason }}
-          {% for source in candidate.sources %}<br>{{ source.provider }} {{ source.revision|default("") }} {{ source.snapshotAt|default("") }} · {{ source.state }}{% endfor %}
-          {% for source in candidate.sourceResolution.get("sourceEvidence", []) %}<br>{{ source.provider }} {{ source.version or "" }} {{ source.recordUpdatedAt or "" }} · {{ candidate.sourceResolution.get("cnaRationale", "") }}{% endfor %}
-          {% if candidate.sourceResolution.get("status") == "SOURCE_CONFLICT" %}<br>Source conflict. {{ candidate.sourceResolution.get("rationale", "") }}{% endif %}</p>{% endfor %}
-        </details>{% endif %}
-      </td><td>{{ gap.owner }}</td><td>{{ gap.nextAction }}</td></tr>
-  {% endfor %}{% else %}<tr><td colspan="6">All installations have a completed check.</td></tr>{% endfor %}</tbody></table>
 </details>

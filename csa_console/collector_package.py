@@ -23,8 +23,8 @@ from csa_console.collection_privacy import assessment_privacy_context
 
 ROOT = Path(__file__).resolve().parents[1]
 COLLECTOR_SOURCE = ROOT / "collector" / "windows"
-COLLECTOR_VERSION = "5.7.1.3"
-COLLECTOR_WINDOWS_FILE_VERSION = "5.7.1.3"
+COLLECTOR_VERSION = "5.7.1.4"
+COLLECTOR_WINDOWS_FILE_VERSION = "5.7.1.4"
 
 
 class CollectorPackageError(ValueError):
