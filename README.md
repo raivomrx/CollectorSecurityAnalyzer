@@ -4,10 +4,10 @@
 
 ### Latest verified pilot installer, version 5.7.1.4
 
-**[Download the Windows 5.7.1.4 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52513391620/artifacts/18141042154)**
+**[Download the Windows 5.7.1.4 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52701574097/artifacts/18218979948)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52513391620),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52701574097),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open an existing assessment and select **Retry analysis** to recover a failed
@@ -15,20 +15,21 @@
    **new assessment** and collect with the updated Collector. Older pseudonyms
    receive stable endpoint labels.
 
-The [5.7.1.4 customer report notes](docs/sprint-5.7.1.4-customer-report.md)
-cover the simplified cards, device-specific antivirus findings and technical worklist.
-Generate a new report from the accepted results to use the updated layout.
+The [5.7.1.4 antivirus correction](docs/sprint-5.7.1.4-av-correction.md)
+puts restoration of confirmed disabled Defender real-time protection first when
+no other antivirus is active. Generate a new report from the accepted results to
+see the corrected guidance.
 Use **Run CVE Analysis** when you need to refresh the vulnerability results.
 
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Installer **5.7.1.4** was built on **2026-12-29 at 13:45:17 Europe/Tallinn**.
-It uses [source commit 27614a7](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/27614a7f4fc37ad4caa6848a4a88f8671b2b2a93).
+Installer **5.7.1.4** was built on **2026-12-30 at 09:18:12 Europe/Tallinn**.
+It uses [source commit e03b62c](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/e03b62cb19c2736ea04aada1b2dd743afbeea9d8).
 The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-0448afe4e0b1bc79dff3a8d4526acc0f91166f3355186d82f09ba23a68271703
+4051d400d13a79dc8383a5760e53d3e191ebc07b85b001b3a4264da7d007b564
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
@@ -48,6 +49,9 @@ The older public installer does not contain the 5.6.8.5 reliability correction.
 </details>
 
 ### Pilot candidate history
+
+The [earlier 5.7.1.4 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52513391620/artifacts/18141042154)
+and [customer report notes](docs/sprint-5.7.1.4-customer-report.md) cover the 29 December build.
 
 The [5.7.1.3 pilot installer](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52482585954/artifacts/18128123323)
 and [report and coverage notes](docs/sprint-5.7.1.3-customer-report.md) cover the previous pilot.
