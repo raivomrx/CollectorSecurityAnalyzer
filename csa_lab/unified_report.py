@@ -157,6 +157,7 @@ class UnifiedReportGenerator:
             item["deviceId"]: item["displayName"] for item in endpoints
         }
         for item in fleet_findings:
+            item["deviceIds"] = list(item["endpointReferences"])
             item["endpointReferences"] = [
                 endpoint_labels.get(value, "Endpoint")
                 for value in item["endpointReferences"]
@@ -168,13 +169,13 @@ class UnifiedReportGenerator:
             endpoint_findings = [
                 item
                 for item in software_findings
-                if endpoint["displayName"] in item["endpointReferences"]
+                if endpoint["deviceId"] in item["affectedDevices"]
             ]
             endpoint["softwareSecurityFindings"] = endpoint_findings
             endpoint["securityFindingCount"] += len(endpoint_findings)
             endpoint["findingCount"] = endpoint["securityFindingCount"]
             for finding in endpoint_findings:
-                severity = finding["severity"]
+                severity = finding["affectedDevices"][endpoint["deviceId"]]["severity"]
                 endpoint["severityCounts"][severity] = (
                     endpoint["severityCounts"].get(severity, 0) + 1
                 )
@@ -188,13 +189,9 @@ class UnifiedReportGenerator:
                 item.get("findingKey", item["ruleId"]),
             )
         )
-        priority = [
-            item
-            for item in fleet_findings
-            if item["severity"] in {"CRITICAL", "HIGH"}
-        ]
+        priority = [item for item in fleet_findings if item["severity"] in {"CRITICAL", "HIGH"}]
         if not priority:
-            priority = fleet_findings[:10]
+            priority = fleet_findings
         severity_distribution = Counter()
         risk_distribution = Counter()
         coverage_bands = Counter()
@@ -310,6 +307,7 @@ class UnifiedReportGenerator:
                 }
                 for name in action["affectedEndpoints"]
             ]
+        anchors_by_device = {row["deviceId"]: row["anchorId"] for row in endpoints}
         for finding in fleet_findings:
             anchor_source = (
                 finding.get("fleetFindingId")
@@ -319,12 +317,13 @@ class UnifiedReportGenerator:
             finding["anchorId"] = (
                 f"finding-{_slug(str(anchor_source))}"
             )
+            device_ids = finding["affectedDevices"] if finding.get("kind") == "SOFTWARE_CVE" else finding["deviceIds"]
             finding["endpointLinks"] = [
                 {
-                    "name": name,
-                    "anchor": endpoint_anchor_by_name.get(name, "endpoints"),
+                    "name": endpoint_labels[device_id],
+                    "anchor": anchors_by_device[device_id],
                 }
-                for name in finding["endpointReferences"]
+                for device_id in device_ids if device_id in anchors_by_device
             ]
         framework_rows = _framework_rows(fleet_findings)
         inventory = _software_security_overview(endpoints, vulnerability_exposure, remediation_plan, fleet_findings)
@@ -344,6 +343,8 @@ class UnifiedReportGenerator:
                 if any(link["anchor"] == "finding-details-" + finding["anchorId"] for link in row["findingLinks"])
             ]
         software_by_finding = {row["findingAnchor"]: row["anchorId"] for row in software_security}
+        for finding in software_findings:
+            finding["softwareAnchor"] = software_by_finding.get(finding["anchorId"])
         for action in remediation_plan:
             software_links = [security_by_installation.get(link["anchor"], link) for link in action.get("softwareLinks", [])]
             action["relatedFindingLinks"] = list({link["anchor"]: link for link in software_links}.values()) + [
@@ -363,10 +364,11 @@ class UnifiedReportGenerator:
                 elif f"finding-details-{anchor}" not in related:
                     continue
                 finding["actionLinks"].append({"anchor": action["anchorId"], "priority": action["priority"]})
+        _link_endpoint_findings(endpoints, fleet_findings, remediation_plan)
         antivirus_attention = _antivirus_attention(endpoints)
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.4",
+            "reportVersion": "CSA-5.7.1.5",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -511,6 +513,7 @@ class UnifiedReportGenerator:
             "remediationPlan": remediation_plan,
             "endpoints": endpoints,
             "assessmentLimitations": assessment_limitations,
+            "customerLimitations": _customer_limitations(assessment_limitations),
             "coverageGaps": assessment_limitations,
             "frameworkRows": framework_rows,
             "methodology": {
@@ -608,9 +611,13 @@ class UnifiedReportGenerator:
             "kevCheck": model["cve"]["kevCheck"],
             "providerCoverage": model["cve"]["providerCoverage"],
             "productDiscoveryCoverage": model["cve"]["productDiscoveryCoverage"],
+            "collectionLimitations": model["assessmentLimitations"],
             "endpoints": [
                 {"endpoint": endpoint["displayName"], "kevCheck": endpoint["cveSummary"].get("kevCheck", {}),
-                 "providers": endpoint["cveSummary"].get("providerCoverage", [])}
+                 "providers": endpoint["cveSummary"].get("providerCoverage", []),
+                 "collectionCoverage": endpoint["coverage"],
+                 "coverageByDomain": endpoint["coverageByDomain"],
+                 "bitLockerProviderAttempts": endpoint["bitLocker"]["providerAttempts"]}
                 for endpoint in model["endpoints"]
             ],
         })
@@ -848,7 +855,10 @@ class UnifiedReportGenerator:
                 ),
             },
             "evidenceSetDigest": str(endpoint.get("evidenceSetDigest", "")),
-            "technicalEvidence": evidence if include_evidence else {},
+            "technicalEvidence": {
+                key: value for key, value in evidence.items()
+                if key not in {"collectionCoverage", "collectionLimitations"}
+            } if include_evidence else {},
             "collectedInformation": _collected_system_information(evidence),
         }
 
@@ -1179,6 +1189,7 @@ def _cve_relationships(
                             software.get("normalizedVendor") or software.get("publisher") or "Unknown"
                         ),
                         "endpoint": endpoint["displayName"],
+                        "deviceId": endpoint.get("deviceId") or endpoint["submissionId"],
                         "endpointAnchor": endpoint["anchorId"],
                         "softwareAnchor": software_anchor,
                         "nvdUrl": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
@@ -1227,7 +1238,7 @@ def _software_security_findings(
                 "normalizedVendor": relationship["normalizedVendor"],
                 "normalizedProduct": relationship["normalizedProduct"],
                 "installedVersion": relationship["installedVersion"],
-                "endpoints": set(),
+                "devices": {},
                 "cveIds": set(),
                 "severities": set(),
                 "knownExploited": set(),
@@ -1236,7 +1247,14 @@ def _software_security_findings(
                 "vendorAdvisoryUrls": set(),
             },
         )
-        row["endpoints"].add(relationship["endpoint"])
+        device = row["devices"].setdefault(relationship["deviceId"], {
+            "name": relationship["endpoint"], "cveIds": set(), "softwareAnchors": set(),
+            "severity": relationship["severity"],
+        })
+        device["cveIds"].add(relationship["cveId"])
+        device["softwareAnchors"].add(relationship["softwareAnchor"])
+        if SEVERITY_ORDER.get(relationship["severity"], 9) < SEVERITY_ORDER.get(device["severity"], 9):
+            device["severity"] = relationship["severity"]
         row["cveIds"].add(relationship["cveId"])
         row["severities"].add(relationship["severity"])
         if relationship["knownExploited"]:
@@ -1252,7 +1270,15 @@ def _software_security_findings(
     findings = []
     assessed_count = len(endpoints)
     for key, row in grouped.items():
-        endpoints_affected = sorted(row["endpoints"])
+        devices = {
+            device_id: {
+                "name": device["name"], "cveIds": sorted(device["cveIds"]),
+                "softwareAnchors": sorted(device["softwareAnchors"]),
+                "severity": device["severity"] if device["severity"] in SEVERITY_ORDER else "MEDIUM",
+            }
+            for device_id, device in sorted(row["devices"].items())
+        }
+        endpoints_affected = sorted(device["name"] for device in devices.values())
         cve_ids = sorted(row["cveIds"])
         severity = min(
             row["severities"],
@@ -1298,6 +1324,7 @@ def _software_security_findings(
                     affected_count * 100.0 / assessed_count, 1
                 ) if assessed_count else 0.0,
                 "endpointReferences": endpoints_affected,
+                "affectedDevices": devices,
                 "systemic": affected_count > 1 and (
                     affected_count * 100.0 / assessed_count >= 50.0
                 ) if assessed_count else False,
@@ -1751,6 +1778,9 @@ def _antivirus_attention(endpoints):
             reason = (f"Microsoft Defender security intelligence reports {direct}. "
                       f"Windows Security Center reports {center}. The freshness results disagree.")
             action = "Verify the current security intelligence in Microsoft Defender and refresh the Windows Security Center status."
+            if defender and posture.get("active_protection_confirmed") and posture.get("real_time_protection") is True:
+                reason = "Defender protection is active. Windows reports different antivirus update statuses. " + reason
+                action = "Check Protection updates in Windows Security."
         elif defender and freshness == "OUT_OF_DATE":
             category = "outdated"
             reason = "Microsoft Defender security intelligence is outdated."
@@ -2321,6 +2351,25 @@ def _relevant_services(evidence: dict[str, Any]) -> str:
         return "No relevant service deviation collected"
     suffix = f" (+{len(names) - 20} more)" if len(names) > 20 else ""
     return ", ".join(names[:20]) + suffix
+
+
+def _customer_limitations(limitations):
+    """Describe the decisions affected by missing evidence, without provider diagnostics."""
+    guidance = {
+        "COL-BITLOCKER-STATUS-001": ("BitLocker protection", "Confirm encryption and protection on the system drive."),
+        "COL-AUDIT-POLICY-001": ("Audit policy", "Ask the administrator to confirm the effective audit policy."),
+        "COL-UPDATES-001": ("Windows updates", "Check installed quality updates in Windows Update history."),
+        "COL-DEFENDER-001": ("Antivirus settings", "Check the unverified protection settings in Windows Security."),
+        "COL-CREDENTIAL-GUARD-001": ("Credential Guard", "Confirm whether Credential Guard is running."),
+        "COL-DEVICE-GUARD-001": ("Device Guard", "Confirm the effective device security settings."),
+        "COL-POWERSHELL-001": ("PowerShell policy", "Ask the administrator to confirm the effective PowerShell policy."),
+        "COL-SOFTWARE-001": ("Software inventory", "Confirm any missing applications and installed versions."),
+    }
+    return [
+        {"endpoint": item["endpoint"], "anchor": item["endpointAnchor"],
+         "check": guidance[item["capabilityId"]][0], "action": guidance[item["capabilityId"]][1]}
+        for item in limitations if item["capabilityId"] in guidance
+    ]
 
 
 def _limitation_status(limitation: dict[str, Any]) -> str:
@@ -3506,29 +3555,64 @@ def _is_node(relation):
     }
 
 
+def _link_endpoint_findings(endpoints, fleet_findings, plan):
+    """Project shared findings onto the installations and controls of each device."""
+    controls = {item["ruleId"]: item for item in fleet_findings if item.get("kind") != "SOFTWARE_CVE"}
+    actions = {action["anchorId"]: action for action in plan}
+    for endpoint in endpoints:
+        device_id = endpoint["deviceId"]
+        rows = []
+        for control in endpoint["securityFindings"]:
+            raw = control["finding"]
+            group = controls.get(raw["rule_id"])
+            if group and device_id in group["deviceIds"]:
+                rows.append({
+                    "severity": raw["severity"], "anchor": group["anchorId"],
+                    "control": control, "actionLinks": group["actionLinks"],
+                })
+        for group in endpoint["softwareSecurityFindings"]:
+            evidence = group["affectedDevices"][device_id]
+            anchors = set(evidence["softwareAnchors"])
+            links = [
+                link for link in group["actionLinks"]
+                if any(item["anchor"] in anchors for item in actions[link["anchor"]]["installationCves"])
+            ]
+            rows.append({
+                "severity": evidence["severity"], "anchor": group["anchorId"],
+                "software": group["software"], "version": group["installedVersion"],
+                "cveIds": evidence["cveIds"], "recommendation": group["recommendation"],
+                "actionLinks": links,
+            })
+        rows.sort(key=lambda row: (SEVERITY_ORDER.get(row["severity"], 9), row["anchor"]))
+        endpoint["deviceFindings"] = rows
+        drivers = [row for row in rows if row["severity"] == endpoint["risk"]["rating"]]
+        endpoint["riskCause"] = {
+            "findingCount": len(drivers),
+            "softwareCount": sum("software" in row for row in drivers),
+        }
+
+
 def _finding_observations(
     finding: dict[str, Any], endpoints: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Retain each affected endpoint's observed facts beside the action."""
     observations = []
     for endpoint in endpoints:
-        if endpoint["displayName"] not in finding["endpointReferences"]:
-            continue
         if finding.get("kind") == "SOFTWARE_CVE":
-            observed_cves = {
-                cve["cveId"]
-                for software in endpoint.get("softwareResults", [])
-                if (software.get("normalizedVendor"), software.get("normalizedProduct"), _customer_version(software))
-                == (finding["normalizedVendor"], finding["normalizedProduct"], finding["installedVersion"])
-                for cve in software.get("cveDetails", [])
-                if cve.get("matchStatus") in {"AFFECTED", "CONFIRMED"} and cve.get("cveId")
-            }
+            device = finding["affectedDevices"].get(endpoint.get("deviceId") or endpoint["submissionId"])
+            if not device:
+                continue
+            observed_cves = device["cveIds"]
             observations.append({
                 "endpoint": endpoint["displayName"],
                 "status": "CONFIRMED",
                 "summary": f"Installed {finding['software']} {finding['installedVersion']} has {len(observed_cves)} confirmed applicable CVEs.",
                 "evidence": {"confirmedCveIds": sorted(observed_cves)},
             })
+            continue
+        if "deviceIds" in finding and endpoint["deviceId"] not in finding["deviceIds"]:
+            continue
+        if "deviceIds" not in finding and endpoint["displayName"] not in finding["endpointReferences"]:
             continue
         for row in endpoint.get("securityFindings", []):
             control = row.get("finding", {})

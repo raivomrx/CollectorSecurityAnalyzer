@@ -95,7 +95,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   margin: 12px 0;
 }
 .inventory-controls label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
-.inventory-controls input, .inventory-controls select {
+.inventory-controls input, .inventory-controls select, #finding-search {
   min-height: 38px;
   min-width: 220px;
   border: 1px solid var(--border);
@@ -244,7 +244,7 @@ h3 { font-size: 18px; }
 .risk-informational { color: var(--success); }
 .notice { border-left: 5px solid var(--medium); padding: 12px 16px; background: var(--surface-muted); }
 .plain-list { padding-left: 20px; }
-.risk-layout { display: grid; grid-template-columns: 250px 1fr; gap: 34px; align-items: start; }
+.risk-cause { display: block; font-size: 0.9em; margin-top: 4px; }
 .score-gauge {
   min-height: 210px;
   display: grid;
@@ -295,7 +295,8 @@ h3 { font-size: 18px; }
 .status-pass, .status-verified { color: var(--success); }
 .status-not_evaluated, .status-partial { color: var(--muted); }
 .status-error { color: var(--critical); }
-.filter-bar { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 18px; }
+.filter-bar { display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 18px; align-items: center; }
+#finding-search { flex: 1 1 240px; min-width: 0; max-width: 100%; }
 .filter-button.active, .vulnerability-filter.active, .matrix-filter.active, .framework-filter.active {
   background: var(--accent);
   border-color: var(--accent);
@@ -402,10 +403,6 @@ dd { margin: 4px 0 0; font-weight: var(--report-text-weight); overflow-wrap: bre
 .remediation-table th:nth-child(5) { min-width: 140px; }
 .affected-endpoints a { white-space: nowrap; }
 .copy-status { min-height: 24px; color: var(--success); }
-.risk-layout { grid-template-columns: minmax(220px, 280px) 1fr; }
-.score-panel { border-left: 6px solid var(--accent); background: var(--surface); padding: 22px; }
-.score-panel span, .score-panel b { display: block; color: var(--muted); }
-.score-panel strong { display: block; font-size: 36px; margin: 6px 0; }
 .control-strip { display: flex; flex-wrap: wrap; gap: 8px; }
 .control-strip span { border: 1px solid var(--border); padding: 7px 9px; background: var(--surface-muted); }
 .software-overview { width: 100%; }
@@ -467,7 +464,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .report-header h1 { font-size: 30px; }
   .summary-grid, .primary-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finding-grid { grid-template-columns: 1fr; }
-  .chart-grid, .control-grid, .risk-layout, .details-grid { grid-template-columns: 1fr; }
+  .chart-grid, .control-grid, .details-grid { grid-template-columns: 1fr; }
   .score-gauge { border-radius: 6px; }
   .bar-row { grid-template-columns: minmax(90px, 130px) 1fr 48px; }
   .table-scroll { max-width: 100%; overflow-x: auto; }

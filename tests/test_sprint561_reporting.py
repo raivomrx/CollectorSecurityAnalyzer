@@ -255,7 +255,7 @@ class ReportSemanticsTests(Sprint5TestCase):
         self.assertIn("1 distinct observed Collector administrator account across 2 affected endpoints", html)
         self.assertIn("DEMO\\admin õäöü", html)
         self.assertIn("Other processes and sessions were not evaluated", html)
-        for left, right in (("priority", "systemic"), ("systemic", "cve"), ("remediation", "endpoints")):
+        for left, right in (("security-findings", "cve"), ("remediation", "endpoints")):
             section = html.split('id="' + left + '"', 1)[1].split('id="' + right + '"', 1)[0]
             self.assertNotIn("CVE-001", section)
             self.assertNotIn("known vulnerability assessment", section.lower())

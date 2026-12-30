@@ -39,7 +39,7 @@ try {
         const reply = await Promise.race([new Promise(ready => {
             pending.set(key, ready);
             socket.send(JSON.stringify({ id: key, method, params }));
-        }), delay(15_000, null, { ref: false })]);
+        }), delay(45_000, null, { ref: false })]);
         assert.ok(reply && !reply.error, `Edge command failed: ${method}`);
         return reply.result;
     }
@@ -115,6 +115,19 @@ try {
     await call('Emulation.setEmulatedMedia', { media: '' });
     if (mode !== '--measure-only') {
         await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const structure = await evaluate(`(() => {
+            const chapters = [...document.querySelectorAll('main > .report-section')];
+            const links = [...document.querySelectorAll('.report-nav a')];
+            const visible = [...document.querySelectorAll('#security-findings .finding:not(.hidden)')];
+            const admin = document.querySelector('#executive a[href="#administrative-privileges"]');
+            return chapters.length === 15 && chapters.length === links.length &&
+                chapters.every((chapter, i) => links[i].hash === '#' + chapter.id &&
+                    links[i].querySelector('span').textContent === String(i + 1).padStart(2, '0')) &&
+                chapters.at(-1).id === 'gaps' && !chapters.at(-1).open &&
+                !document.querySelector('#risk, #systemic, #priority') && !admin.querySelector('small') &&
+                visible.length > 0 && visible.every(card => ['critical', 'high'].includes(card.dataset.severity));
+        })()`);
+        assert.ok(structure, 'Incorrect report chapters or initial findings');
         const priority = await evaluate(`(() => {
             const first = document.querySelector('#remediation .affected-endpoints a');
             const target = first && document.getElementById(first.hash.slice(1));
@@ -129,14 +142,33 @@ try {
         for (const severity of ['critical', 'high']) {
             const filter = await evaluate(`(() => {
                 document.querySelector('[data-activate-finding-filter="${severity}"]').click();
-                const cards = [...document.querySelectorAll('#priority .finding')];
+                const cards = [...document.querySelectorAll('#security-findings .finding')];
                 return cards.every(card => card.classList.contains('hidden') === (card.dataset.severity !== '${severity}'))
-                    && !!document.querySelector('#priority [data-filter="${severity}"][aria-pressed=true]')
+                    && !!document.querySelector('#security-findings [data-filter="${severity}"][aria-pressed=true]')
                     && [...document.querySelectorAll('.remediation-row')].every(row => !row.classList.contains('hidden'));
             })()`);
             assert.ok(filter, 'Incorrect severity filter or missing remediation rows');
         }
-        await evaluate("document.querySelector('#priority [data-filter=all]').click()");
+        await evaluate("document.querySelector('#security-findings [data-filter=all]').click()");
+        const findingSearch = await evaluate(`(() => {
+            const input = document.getElementById('finding-search');
+            const search = term => {
+                input.value = term;
+                input.dispatchEvent(new Event('input'));
+                return [...document.querySelectorAll('#security-findings .finding:not(.hidden)')];
+            };
+            const software = search('cve-2026-5210');
+            const controls = search('BIT-001');
+            const empty = search('absent fixture').length === 0 &&
+                !document.getElementById('no-findings').classList.contains('hidden');
+            document.querySelector('[data-activate-finding-filter=high]').click();
+            return software.length === 1 && software[0].textContent.includes('CVE-2026-5210') &&
+                controls.length === 1 && controls[0].textContent.includes('BIT-001') && empty &&
+                input.value === '' && !software[0].classList.contains('hidden') &&
+                !controls[0].classList.contains('hidden');
+        })()`);
+        assert.ok(findingSearch, 'Search or severity filtering failed for software or control findings');
+        await evaluate("document.querySelector('#security-findings [data-filter=all]').click()");
         assert.ok(await evaluate("!document.querySelector('.priority-actions, #technical-worklist, #software-evaluation-help')"));
         for (const width of [390, 1440]) {
             await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });

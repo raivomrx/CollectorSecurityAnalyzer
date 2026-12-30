@@ -1,6 +1,6 @@
 Set-StrictMode -Version 2.0
 
-function Get-CSARegisteredAntivirusProducts {
+function Initialize-CSASecurityCenter {
     if (-not ('CSA.SecurityCenterAntivirus' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -46,10 +46,11 @@ namespace CSA {
             }
         }
 
-        private static string SignatureName(int value) {
+        // WSC_SECURITY_SIGNATURE_STATUS (iwscapi.h), independent of product state.
+        public static string SignatureName(int value) {
             switch (value) {
-                case 0: return "UP_TO_DATE";
-                case 1: return "OUT_OF_DATE";
+                case 0: return "OUT_OF_DATE";
+                case 1: return "UP_TO_DATE";
                 default: return "UNKNOWN";
             }
         }
@@ -95,6 +96,10 @@ namespace CSA {
 '@
     }
 
+}
+
+function Get-CSARegisteredAntivirusProducts {
+    Initialize-CSASecurityCenter
     [CSA.SecurityCenterAntivirus]::GetProducts() | ForEach-Object {
         [ordered]@{
             name = [string]$_.Name

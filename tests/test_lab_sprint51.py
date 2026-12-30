@@ -975,7 +975,7 @@ class UnifiedReportTests(Sprint5TestCase):
         self.assertNotIn("<script src=", html)
         self.assertNotIn("file://", html.casefold())
         for anchor in (
-            "executive", "scope", "risk", "fleet", "cve", "priority", "systemic",
+            "executive", "scope", "administrative-privileges", "fleet", "cve", "security-findings", "password-policy-findings",
             "remediation", "comparison", "endpoints", "gaps", "frameworks",
             "evidence", "methodology", "integrity",
         ):

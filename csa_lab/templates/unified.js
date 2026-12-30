@@ -8,8 +8,11 @@
   const searchNext = document.getElementById("search-next");
   const searchClear = document.getElementById("search-clear");
   const filterButtons = Array.from(document.querySelectorAll(".filter-button"));
-  const searchable = Array.from(document.querySelectorAll(".searchable"));
-  let activeFilter = "all";
+  const findingCards = Array.from(document.querySelectorAll("#security-findings .finding"));
+  const findingSearch = document.getElementById("finding-search");
+  const noFindings = document.getElementById("no-findings");
+  const defaultFilter = filterButtons.find((button) => button.classList.contains("active"));
+  let activeFilter = defaultFilter.dataset.filter;
   let searchMatches = [];
   let activeSearchIndex = -1;
   let lastSearchQuery = "";
@@ -67,12 +70,20 @@
   });
 
   const applyFindingFilters = () => {
-    searchable.forEach((item) => {
-      if (item.dataset.kind !== "finding") return;
-      item.classList.toggle("hidden", activeFilter !== "all" && activeFilter !== item.dataset.severity);
+    const query = findingSearch.value.trim().toLocaleLowerCase();
+    let matches = 0;
+    findingCards.forEach((item) => {
+      const severity = item.dataset.severity;
+      const selected = activeFilter === "all" || activeFilter === severity ||
+        (activeFilter === "priority" && ["critical", "high"].includes(severity));
+      const visible = selected && (!query || item.textContent.toLocaleLowerCase().includes(query));
+      item.classList.toggle("hidden", !visible);
+      if (visible) matches++;
     });
+    noFindings.classList.toggle("hidden", matches > 0 || !findingCards.length);
   };
 
+  findingSearch.addEventListener("input", applyFindingFilters);
   filterButtons.forEach((button) => {
     button.addEventListener("click", () => {
       activeFilter = button.dataset.filter;
@@ -85,6 +96,7 @@
   });
   document.querySelectorAll("[data-activate-finding-filter]").forEach((link) => {
     link.addEventListener("click", () => {
+      findingSearch.value = "";
       filterButtons.find((button) => button.dataset.filter === link.dataset.activateFindingFilter)?.click();
       openFragment(link.hash);
     });
@@ -317,9 +329,8 @@
       item.classList.add("print-open");
     });
     [...softwareRows, ...cveDetailRows].forEach((item) => item.classList.remove("hidden"));
-    searchable.forEach((item) => {
-      if (item.dataset.kind === "finding") item.classList.remove("hidden");
-    });
+    findingCards.forEach((item) => item.classList.remove("hidden"));
+    noFindings.classList.add("hidden");
   });
   window.addEventListener("afterprint", () => {
     details.forEach((item, index) => {
@@ -510,6 +521,7 @@
     const target = fragmentTarget(hash);
     if (!target) return;
     if (target.closest("[data-kind='finding']")?.classList.contains("hidden")) {
+      findingSearch.value = "";
       filterButtons.find((button) => button.dataset.filter === "all")?.click();
     }
     const softwareRow = target.closest("[data-matrix-row]");
@@ -517,7 +529,7 @@
       if (softwareSearch) softwareSearch.value = "";
       softwareFilters.find((button) => button.dataset.matrixFilter === "all-software")?.click();
     }
-    if (softwareRow && target.id.startsWith("finding-details-")) {
+    if (softwareRow && target === softwareRow) {
       const expand = softwareRow.querySelector("[data-cve-expand]");
       if (expand?.getAttribute("aria-expanded") === "false") expand.click();
     }
@@ -536,7 +548,10 @@
       const target = fragmentTarget(hash);
       if (!target) return;
       event.preventDefault();
-      if (hash === "#priority") filterButtons.find((button) => button.dataset.filter === "all")?.click();
+      if (hash === "#security-findings") {
+        findingSearch.value = "";
+        defaultFilter.click();
+      }
       openDetailsChain(target);
       history.pushState(null, "", hash);
       requestAnimationFrame(() => {

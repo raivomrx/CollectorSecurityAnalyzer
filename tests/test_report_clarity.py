@@ -43,7 +43,7 @@ def clarity_software(endpoint):
     return rows
 
 
-def prepare_clarity_report(case):
+def prepare_clarity_report(case, *, same_name=False):
     """Exercise acceptance and rendering using only synthetic endpoint inputs."""
     assessment = case.assessment.assessment_id
     service = SubmissionService(case.storage)
@@ -57,6 +57,8 @@ def prepare_clarity_report(case):
                     "displayVersion": row["displayVersion"]} for row in rows],
         )
         evidence["device"]["hostname"] = f"id-{'1' if index == 0 else '2'}" + "0" * 11
+        if same_name:
+            evidence["device"].update(hostname="SHARED-PC", computerName="SHARED-PC")
         evidence["device"]["windowsHelloProvisioned"] = True
         evidence["device"]["domainJoined"] = False
         evidence["privilegeContext"]["isLocalAdministratorMember"] = True
@@ -179,6 +181,59 @@ class BitLockerPresentationTests(TestCase):
 
 
 class ReportClarityTests(Sprint5TestCase):
+    def test_same_windows_name_does_not_transfer_cves_or_severity_between_devices(self):
+        original = clarity_software
+
+        def software(index):
+            rows = original(index)
+            row = analyzed_product("Shared Application", terminal="COMPLETED", matches=("AFFECTED",))
+            row["cveDetails"][0].update(
+                cveId=f"CVE-2099-8000{index}", severity="CRITICAL" if index == 0 else "HIGH"
+            )
+            rows[0] = row
+            return rows
+
+        with mock.patch(__name__ + ".clarity_software", side_effect=software):
+            generator = prepare_clarity_report(self, same_name=True)
+        aid = self.assessment.assessment_id
+        model = generator.build_model(aid)
+        devices = sorted(model["endpoints"], key=lambda endpoint: endpoint["submissionId"])
+        self.assertNotEqual(devices[0]["deviceId"], devices[1]["deviceId"])
+        self.assertTrue(all(device["displayName"].startswith("SHARED-PC") for device in devices))
+        shared, = [item for item in model["findings"] if item.get("software") == "Shared Application"]
+        self.assertEqual(set(shared["affectedDevices"]), {item["deviceId"] for item in devices})
+        self.assertEqual({link["anchor"] for link in shared["endpointLinks"]},
+                         {item["anchorId"] for item in devices})
+        html = generator.generate(aid).read_text(encoding="utf-8")
+        for index, device in enumerate(devices):
+            own, = [row for row in device["deviceFindings"] if row.get("software") == "Shared Application"]
+            self.assertEqual(own["severity"], ("CRITICAL", "HIGH")[index])
+            self.assertEqual(own["cveIds"], [f"CVE-2099-8000{index}"])
+            section = html.split(f'id="{device["anchorId"]}-findings"', 1)[1].split("<h3>Control Results", 1)[0]
+            self.assertIn(f"CVE-2099-8000{index}", section)
+            self.assertNotIn(f"CVE-2099-8000{1-index}", section)
+            self.assertIn(f'href="#finding-details-{shared["anchorId"]}"', section)
+            self.assertIn("Shared Application 2.4.2", section)
+            self.assertIn(own["recommendation"], section)
+            self.assertTrue(own["actionLinks"])
+            self.assertIn(f'href="#{own["actionLinks"][0]["anchor"]}"', section)
+
+    def test_lower_severities_are_visible_when_no_critical_or_high_findings_exist(self):
+        generator = prepare_clarity_report(self)
+        model = generator.build_model(self.assessment.assessment_id)
+        model["findings"] = [row for row in model["findings"] if row["severity"] not in {"CRITICAL", "HIGH"}]
+        model["risk"].update(criticalFindings=0, highFindings=0, rating="MEDIUM")
+        html = generator.environment.get_template("unified.html").render(
+            model=model, inline_style="", inline_script=""
+        )
+        section = html.split('id="security-findings"', 1)[1].split('id="cve"', 1)[0]
+        self.assertIn('class="filter-button active" data-filter="all"', section)
+        self.assertNotIn('data-filter="priority"', section)
+        self.assertNotIn('class="finding searchable hidden"', section)
+        levels = re.findall(r'data-kind="finding" data-severity="(\w+)"', section)
+        self.assertTrue(levels)
+        self.assertEqual(levels, sorted(levels, key=["medium", "low", "info"].index))
+
     def test_two_endpoint_counts_report_and_integrity(self):
         generator = prepare_clarity_report(self)
         model = generator.build_model(self.assessment.assessment_id)
@@ -226,6 +281,12 @@ class ReportClarityTests(Sprint5TestCase):
         self.assertNotIn("231 affected software-version/CVE relationships", html)
         technical = json.loads((report.parent / "intelligence-worklist.json").read_bytes())
         self.assertEqual(technical["softwareVulnerabilityEvaluation"]["notFullyEvaluatedInstances"], 171)
+        self.assertTrue(technical["collectionLimitations"])
+        self.assertTrue(all(row["bitLockerProviderAttempts"] for row in technical["endpoints"]))
+        self.assertNotIn("BitLocker provider diagnostics", html)
+        self.assertNotIn("collectionCoverage", html)
+        self.assertIn('<details id="gaps" class="report-section collapsible-section">', html)
+        self.assertIn("Confirm encryption and protection on the system drive.", html)
         self.assertEqual(technical["kevCheck"], model["cve"]["kevCheck"])
         self.assertEqual(technical["providerCoverage"], model["cve"]["providerCoverage"])
         self.assertIn("No capture or relay was performed", html)

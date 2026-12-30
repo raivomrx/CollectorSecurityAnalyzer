@@ -160,7 +160,7 @@ class Sprint531ReportTests(Sprint5TestCase):
         self.assertEqual(model["executiveEndpointMetrics"]["bitLockerNotEnabledEndpoints"], 1)
         self.assertEqual(model["executiveEndpointMetrics"]["bitLockerNotEvaluatedEndpoints"], 1)
         html = generator.generate(self.assessment.assessment_id).read_text(encoding="utf-8")
-        overview = html.split('id="comparison"', 1)[1].split('id="priority"', 1)[0]
+        overview = html.split('id="comparison"', 1)[1].split('id="security-findings"', 1)[0]
         for endpoint in model["endpoints"]:
             label = endpoint["bitLocker"]["displayLabel"]
             status = endpoint["bitLocker"]["status"]
@@ -172,7 +172,7 @@ class Sprint531ReportTests(Sprint5TestCase):
             row = overview.split(f'data-endpoint="{endpoint["displayName"]}"', 1)[1].split('</tr>', 1)[0]
             self.assertIn(f'>{label}</span>', row)
             self.assertIn(f'class="status status-{status.lower()}" title="BitLocker: {label}"', row)
-            details = html.split(f'id="{endpoint["anchorId"]}"', 1)[1].split('<h3>Assessment Limitations', 1)[0]
+            details = html.split(f'id="{endpoint["anchorId"]}"', 1)[1].split('<h3>BitLocker evidence', 1)[0]
             self.assertIn(f'>{label}</span>', details)
         self.assertEqual(model["softwareVulnerabilityEvaluation"]["percent"], 12.9)
         self.assertNotIn("11 of 85 eligible software instances", html)

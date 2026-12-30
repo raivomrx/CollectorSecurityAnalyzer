@@ -14,6 +14,15 @@
 
 Describe "CSA Windows Collector runtime evidence contracts" {
     Context "Defender" {
+        It "decodes the production Security Center signature status for every antivirus provider" {
+            Import-Module (Join-Path $moduleRoot "SecurityCenter.psm1") -Force
+            InModuleScope SecurityCenter { Initialize-CSASecurityCenter }
+            [CSA.SecurityCenterAntivirus]::SignatureName(0) | Should -Be "OUT_OF_DATE"
+            [CSA.SecurityCenterAntivirus]::SignatureName(1) | Should -Be "UP_TO_DATE"
+            [CSA.SecurityCenterAntivirus]::SignatureName(2) | Should -Be "UNKNOWN"
+            [CSA.SecurityCenterAntivirus]::SignatureName(-1) | Should -Be "UNKNOWN"
+        }
+
         It "preserves missing properties and explicit false separately" {
             Import-Module (Join-Path $moduleRoot "Defender.psm1") -Force
             Mock Get-CSARegisteredAntivirusProducts { @() } -ModuleName Defender
