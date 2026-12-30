@@ -1737,6 +1737,13 @@ def _antivirus_attention(endpoints):
         action = actions.get(status, actions["PARTIAL"])
         freshness = posture.get("freshness_status")
         defender = "defender" in str(posture.get("active_product") or "").casefold()
+        # AV-001 has already established the protection failure. Keep the
+        # freshness advice as a second step on the same endpoint.
+        realtime_off = (
+            status == "FAIL" and posture.get("real_time_protection") is False
+            and posture.get("third_party_active") is False
+            and "passive" not in str(posture.get("defender_mode") or "").casefold()
+        )
         if posture.get("freshness_conflict") or freshness == "SOURCE_CONFLICT":
             category = "conflict"
             direct = str(posture.get("signature_status") or "UNKNOWN").replace("_", " ").lower()
@@ -1754,8 +1761,16 @@ def _antivirus_attention(endpoints):
             reason = reason or "Antivirus evidence is missing."
         else:
             category = "other"
+        follow_up = None
+        if realtime_off:
+            if category in {"outdated", "conflict"}:
+                follow_up = {"reason": reason, "action": action}
+            category = "realtime"
+            reason = "Microsoft Defender real-time protection is disabled and no other antivirus is active."
+            action = "Restore Microsoft Defender real-time protection."
         rows.append(dict(name=endpoint["displayName"], anchor=endpoint["anchorId"], status=status,
-                         reason=reason, action=action, category=category, product=posture.get("active_product"),
+                         reason=reason, action=action, followUp=follow_up, category=category,
+                         product=posture.get("active_product"),
                          productVersion=posture.get("product_version"), engineVersion=posture.get("engine_version"),
                          intelligenceVersion=posture.get("signature_version"), updated=posture.get("signature_updated_at")))
     return rows
@@ -1766,6 +1781,7 @@ def _antivirus_summary(rows):
     counts = Counter(row["category"] for row in rows)
     messages = []
     for category, message in (
+        ("realtime", "Microsoft Defender real-time protection turned off"),
         ("outdated", "outdated Defender security intelligence"),
         ("conflict", "Windows sources disagree about freshness"),
         ("missing", "missing antivirus evidence"),

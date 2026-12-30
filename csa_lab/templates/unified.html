@@ -165,13 +165,17 @@
       <article class="antivirus-detail">
         <h4><a href="#{{ item.anchor }}">{{ item.name }}</a> · {{ item.product or "Antivirus" }}</h4>
         <p>{{ item.reason }}</p>
+        <p><strong>{{ item.action }}</strong></p>
+        {% if item.followUp %}
+        <p>{{ item.followUp.reason }}</p>
+        <p><strong>{{ item.followUp.action }}</strong></p>
+        {% endif %}
         <dl class="details-grid">
           <div><dt>Program version</dt><dd>{{ item.productVersion or "Not available" }}</dd></div>
           <div><dt>Engine version</dt><dd>{{ item.engineVersion or "Not available" }}</dd></div>
           <div><dt>Security intelligence version</dt><dd>{{ item.intelligenceVersion or "Not available" }}</dd></div>
           {% if item.updated %}<div><dt>Last intelligence update</dt><dd>{{ item.updated }}</dd></div>{% endif %}
         </dl>
-        <p><strong>{{ item.action }}</strong></p>
       </article>
       {% else %}<p>No assessed endpoint requires antivirus follow-up.</p>{% endfor %}
     </details>
