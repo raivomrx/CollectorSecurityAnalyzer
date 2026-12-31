@@ -110,7 +110,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.1.5", "processId": os.getpid()},
+            {"version": "5.7.1.6", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -1395,7 +1395,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.1.5",
+            "applicationVersion": "5.7.1.6",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,

@@ -19,13 +19,13 @@
   {% endfor %}
   <label for="software-search">Search software</label><input id="software-search" type="search" placeholder="Name, version, endpoint or CVE">
 </div>
+<p id="no-software-matches" class="hidden no-print" role="status">No software matches these filters.</p>
 <div class="table-scroll software-overview"><table class="sortable software-matrix responsive-cards">
   <thead><tr><th>Software</th><th>Installed version</th><th>Endpoints</th><th>CVE status</th><th>Highest severity</th><th>CISA KEV</th><th>Vendor support</th><th>Recommended action</th></tr></thead>
   <tbody>{% for item in model.softwareSecurity %}{% set detail_id = item.anchorId ~ "-details" %}
     <tr id="{{ item.anchorId }}" class="vulnerability-summary-row" data-matrix-row data-detail-id="{{ detail_id }}"
         data-vulnerable="{{ 1 if item.detected else 0 }}" data-review="{{ item.review }}" data-kev="{{ item.knownExploited }}"
-        data-critical="{{ 1 if item.highestSeverity == 'CRITICAL' or (item.highestCvss is not none and item.highestCvss >= 9) else 0 }}"
-        data-high="{{ 1 if item.highestSeverity in ['HIGH', 'CRITICAL'] or (item.highestCvss is not none and item.highestCvss >= 7) else 0 }}"
+        data-severity="{{ item.highestSeverity|lower if item.detected else '' }}"
         data-eol="{{ 1 if item.unsupported else 0 }}" data-remote="{{ 1 if item.remote else 0 }}" data-different="{{ 1 if item.different else 0 }}">
       <td data-label="Software"><button type="button" class="cve-expand" data-cve-expand="{{ detail_id }}" aria-controls="{{ detail_id }}" aria-expanded="false"><span class="disclosure-chevron" aria-hidden="true"></span>{{ item.software }}</button></td>
       <td data-label="Installed version">{{ item.version }}</td>
@@ -58,7 +58,8 @@
           {% if model.options.includeEndpointDetails %}<a href="#{{ installation.softwareAnchor }}">{{ installation.endpoint }} installation</a>{% else %}{{ installation.endpoint }} installation{% endif %} · {{ "Affected" if installation.reviewState == "AFFECTED" else "Review applicability" }}.
           {{ installation.rationale }}
           {% if installation.sourceResolution.status == "SOURCE_CONFLICT" %}<p><strong>Source conflict.</strong> Review applicability before choosing a remediation.</p>{% for conflict in installation.sourceResolution.conflicts|default([]) %}<p>{{ conflict.sources|join(" / ") }} · {{ conflict.description }}</p>{% endfor %}{% endif %}
-          {% if installation.fixedVersions %}<p>Vendor fixed versions for this release line: {{ installation.fixedVersions|join(", ") }}</p>{% endif %}
+          {% if installation.verifiedFix %}<p>Vendor fixed version for this release line: {{ installation.verifiedFix }}</p>{% endif %}
+          <div class="finding-actions">{{ action_links(installation) }}</div>
           {% if installation.versionConstraints or installation.affectedVersionRange or installation.discoveryEvidence or installation.sourceResolution or installation.rawInstalledVersion != installation.installedVersion %}
           <details><summary>Technical evidence</summary>
             {% if installation.rawInstalledVersion != installation.installedVersion %}<p>Raw installer version {{ installation.rawInstalledVersion }}.</p>{% endif %}
@@ -67,7 +68,9 @@
             {% endfor %}
             {% if installation.versionConstraints %}<details><summary>Original NVD criteria and decision branches</summary><pre>{{ installation.versionConstraints|tojson }}</pre></details>{% elif installation.affectedVersionRange %}<p>Affected range {{ installation.affectedVersionRange }}</p>{% endif %}
             {% if installation.sourceResolution %}<p>Source trust {{ installation.sourceResolution.status|replace("_", " ") }}. {{ installation.sourceResolution.rationale }}</p>{% endif %}
-            {% if installation.discoveryEvidence %}<pre>{{ installation.discoveryEvidence|tojson }}</pre>{% endif %}
+            {% for source in installation.discoveryEvidence %}
+              <p>{{ source.provider }} · {{ source.state|replace("_", " ") }}{% if source.stale %} · Stale evidence{% endif %}{% if source.reason %} · {{ source.reason }}{% endif %}</p>
+            {% endfor %}
           </details>{% endif %}
         </li>{% endfor %}</ul>
         {% if cve.references or cve.hasNvdEvidence %}<details><summary>Advisory references</summary><ul class="advisory-links">{% if cve.hasNvdEvidence %}<li><a href="{{ cve.nvdUrl }}">NVD record</a></li>{% endif %}{% for url in cve.references if not cve.hasNvdEvidence or url != cve.nvdUrl %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ul></details>{% endif %}

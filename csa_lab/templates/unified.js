@@ -317,18 +317,21 @@
   const details = Array.from(document.querySelectorAll("details"));
   const cveDetailRows = Array.from(document.querySelectorAll("[data-cve-detail-row]"));
   const softwareRows = Array.from(document.querySelectorAll("[data-matrix-row]"));
+  const frameworkRows = Array.from(document.querySelectorAll("[data-framework-row]"));
   let previousState = [];
   let previousCveState = [];
   let previousSoftwareState = [];
+  let previousFrameworkState = [];
   window.addEventListener("beforeprint", () => {
     previousState = details.map((item) => item.open);
     previousCveState = cveDetailRows.map((item) => item.classList.contains("hidden"));
     previousSoftwareState = softwareRows.map((item) => item.classList.contains("hidden"));
+    previousFrameworkState = frameworkRows.map((item) => item.classList.contains("hidden"));
     details.forEach((item) => {
       item.open = true;
       item.classList.add("print-open");
     });
-    [...softwareRows, ...cveDetailRows].forEach((item) => item.classList.remove("hidden"));
+    [...softwareRows, ...cveDetailRows, ...frameworkRows].forEach((item) => item.classList.remove("hidden"));
     findingCards.forEach((item) => item.classList.remove("hidden"));
     noFindings.classList.add("hidden");
   });
@@ -339,6 +342,7 @@
     });
     cveDetailRows.forEach((item, index) => item.classList.toggle("hidden", previousCveState[index]));
     softwareRows.forEach((item, index) => item.classList.toggle("hidden", previousSoftwareState[index]));
+    frameworkRows.forEach((item, index) => item.classList.toggle("hidden", previousFrameworkState[index]));
     applyFindingFilters();
   });
   document.getElementById("print-report").addEventListener("click", () => window.print());
@@ -401,7 +405,10 @@
     buttons.forEach((button) => {
       button.addEventListener("click", () => {
         const value = button.dataset[valueAttribute];
-        buttons.forEach((item) => item.classList.toggle("active", item === button));
+        buttons.forEach((item) => {
+          item.classList.toggle("active", item === button);
+          item.setAttribute("aria-pressed", String(item === button));
+        });
         rows.forEach((row) => row.classList.toggle("hidden", !matcher(row, value)));
       });
     });
@@ -414,8 +421,7 @@
     if (value === "all-software") return true;
     if (value === "vulnerable") return row.dataset.vulnerable === "1";
     if (value === "review-applicability") return Number(row.dataset.review) > 0;
-    if (value === "critical") return row.dataset.critical === "1";
-    if (value === "high") return row.dataset.high === "1";
+    if (value === "critical" || value === "high") return row.dataset.severity === value;
     if (value === "known-exploited") return Number(row.dataset.kev) > 0;
     if (value === "end-of-support") return row.dataset.eol === "1";
     if (value === "remote-access") return row.dataset.remote === "1";
@@ -423,17 +429,20 @@
   };
   const filterSoftware = () => {
     const query = softwareSearch?.value.trim().toLocaleLowerCase();
+    let matches = 0;
     softwareRows.forEach((row) => {
       const detail = document.getElementById(row.dataset.detailId);
       const matchesSearch = !query || row.textContent.toLocaleLowerCase().includes(query)
         || detail?.textContent.toLocaleLowerCase().includes(query);
       const visible = matchesSearch && matchesSoftware(row, softwareFilter);
+      if (visible) matches++;
       row.classList.toggle("hidden", !visible);
       if (!visible && detail) {
         detail.classList.add("hidden");
         row.querySelector("[data-cve-expand]")?.setAttribute("aria-expanded", "false");
       }
     });
+    document.getElementById("no-software-matches").classList.toggle("hidden", matches > 0 || !softwareRows.length);
   };
   softwareSearch?.addEventListener("input", filterSoftware);
   softwareFilters.forEach((button) => {
@@ -455,7 +464,7 @@
   });
   wireFilter(".framework-filter", "[data-framework-row]", "frameworkFilter", (row, value) => {
     if (value === "all") return true;
-    return (row.dataset.framework || "").includes(value);
+    return row.dataset.framework === value;
   });
 
   const copyButton = document.getElementById("copy-remediation");
@@ -520,6 +529,9 @@
   const openFragment = (hash = location.hash) => {
     const target = fragmentTarget(hash);
     if (!target) return;
+    if (target.matches("[data-framework-row].hidden")) {
+      document.querySelector('[data-framework-filter="all"]')?.click();
+    }
     if (target.closest("[data-kind='finding']")?.classList.contains("hidden")) {
       findingSearch.value = "";
       filterButtons.find((button) => button.dataset.filter === "all")?.click();

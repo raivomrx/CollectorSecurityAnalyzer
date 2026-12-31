@@ -398,8 +398,22 @@ dt { color: var(--muted); font-size: 13px; }
 dd { margin: 4px 0 0; font-weight: var(--report-text-weight); overflow-wrap: break-word; }
 .pipeline-details { display: grid; grid-template-columns: repeat(2, minmax(160px, 1fr)); gap: 8px; }
 .pipeline-details > div { padding: 8px; background: var(--surface-muted); }
+.download-plan {
+  display: inline-block;
+  padding: 9px 14px;
+  margin-bottom: 14px;
+  font-weight: 600;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  text-decoration: none;
+}
+.download-plan:hover { background: var(--surface-muted); text-decoration: underline; }
 .remediation-table { table-layout: auto; min-width: 780px; }
-.remediation-table th:nth-child(1) { width: 70px; }
+.remediation-table th:nth-child(1), .remediation-table td.priority-cell {
+  width: 78px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .remediation-table th:nth-child(3) { min-width: 170px; }
 .remediation-table th:nth-child(4) { min-width: 260px; width: 24%; }
 .remediation-table th:nth-child(5) { min-width: 140px; }
@@ -492,6 +506,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .remediation-table thead { display: none; }
   .remediation-table tr { padding: 12px; border: 1px solid var(--border); margin: 12px 0; }
   .remediation-table td { padding: 6px 0; border: 0; }
+  .remediation-table td.priority-cell { width: 100%; }
   .remediation-table td::before { content: attr(data-label); display: block; font-weight: 600; color: var(--muted); }
   .remediation-table td:first-child::before { content: none; }
 }
@@ -525,6 +540,7 @@ footer { width: min(96vw, 1680px); margin: 0 auto; padding: 25px 0 45px; color: 
   .table-scroll { overflow: visible; }
   .remediation-table { table-layout: fixed; min-width: 0; }
   .remediation-table th:nth-child(n) { min-width: 0; width: auto; }
+  .remediation-table th:first-child, .remediation-table td.priority-cell { width: 65px; }
   .remediation-table td { overflow-wrap: anywhere; }
   .report-header .classification, .report-header .product-name { color: black; }
   .metric strong { font-size: 16pt; }

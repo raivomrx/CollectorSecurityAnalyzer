@@ -126,7 +126,8 @@ class LabUiContractTests(unittest.TestCase):
         self.assertIn("Identified CVEs for review", template)
         self.assertNotIn("<span>Confirmed CVEs</span>", template)
         self.assertNotIn("<span>Possible CVEs</span>", template)
-        self.assertIn("Assessment Overview", template)
+        self.assertNotIn("Assessment Overview", template)
+        self.assertIn("Assessment Scope", template)
         self.assertNotIn("Fleet Dashboard", template)
         self.assertIn("remediation-table", template)
         self.assertNotIn(
@@ -975,9 +976,9 @@ class UnifiedReportTests(Sprint5TestCase):
         self.assertNotIn("<script src=", html)
         self.assertNotIn("file://", html.casefold())
         for anchor in (
-            "executive", "scope", "administrative-privileges", "fleet", "cve", "security-findings", "password-policy-findings",
+            "executive", "scope", "administrative-privileges", "cve", "security-findings", "password-policy-findings",
             "remediation", "comparison", "endpoints", "gaps", "frameworks",
-            "evidence", "methodology", "integrity",
+            "methodology", "integrity",
         ):
             self.assertIn(f'id="{anchor}"', html)
             self.assertIn(f'href="#{anchor}"', html)

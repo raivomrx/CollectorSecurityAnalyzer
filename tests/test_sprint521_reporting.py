@@ -470,7 +470,7 @@ class ReportStructureTests(unittest.TestCase):
             "Assessment Limitations",
             "Framework &amp; Compliance Impact",
             "Collected System Information",
-            "Advanced Technical Evidence",
+            "Advanced Evidence",
         ):
             self.assertIn(text, self.template)
         self.assertIn('href="#{{ endpoint.anchorId }}"', self.template)
@@ -569,7 +569,7 @@ class ReportStructureTests(unittest.TestCase):
         self.assertIn('event.key === "Escape"', self.script)
 
     def test_collapsible_section_navigation_contract_is_present(self) -> None:
-        self.assertEqual(self.template.count("collapsible-section"), 14)
+        self.assertEqual(self.template.count("collapsible-section"), 12)
         self.assertIn('id="expand-all"', self.template)
         self.assertIn('id="collapse-all"', self.template)
         self.assertIn('aria-expanded="true"', self.template)

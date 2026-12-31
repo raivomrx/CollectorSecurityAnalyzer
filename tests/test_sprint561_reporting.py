@@ -238,7 +238,7 @@ class ReportSemanticsTests(Sprint5TestCase):
         self.assertEqual(set(by_cve), {("CVE-2026-0001",), ("CVE-2026-0002",), ("CVE-2026-0003",)})
         known_update = by_cve[("CVE-2026-0001",)]
         self.assertEqual((known_update["kind"], known_update["priority"]), ("CVE_UPDATE", "P1"))
-        self.assertIn("fixed versions 2.1", known_update["action"])
+        self.assertIn("fixed version 2.1", known_update["action"])
         other_update = by_cve[("CVE-2026-0002",)]
         self.assertEqual(other_update["kind"], "CVE_UPDATE")
         self.assertNotIn("2.1", other_update["action"])

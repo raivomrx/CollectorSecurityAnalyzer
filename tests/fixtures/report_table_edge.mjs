@@ -115,16 +115,24 @@ try {
     await call('Emulation.setEmulatedMedia', { media: '' });
     if (mode !== '--measure-only') {
         await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        await call('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: profile });
+        await evaluate("document.querySelector('.download-plan').click()");
+        let workbook;
+        for (let attempt = 0; attempt < 80 && !workbook; attempt++) {
+            try { workbook = await readFile(join(profile, 'CSA-Remediation-Plan.xlsx')); }
+            catch { await delay(100); }
+        }
+        assert.ok(workbook && workbook.subarray(0, 2).toString() === 'PK', 'Missing offline XL workbook');
         const structure = await evaluate(`(() => {
             const chapters = [...document.querySelectorAll('main > .report-section')];
             const links = [...document.querySelectorAll('.report-nav a')];
             const visible = [...document.querySelectorAll('#security-findings .finding:not(.hidden)')];
             const admin = document.querySelector('#executive a[href="#administrative-privileges"]');
-            return chapters.length === 15 && chapters.length === links.length &&
+            return chapters.length === (document.getElementById("frameworks") ? 13 : 12) && chapters.length === links.length &&
                 chapters.every((chapter, i) => links[i].hash === '#' + chapter.id &&
                     links[i].querySelector('span').textContent === String(i + 1).padStart(2, '0')) &&
                 chapters.at(-1).id === 'gaps' && !chapters.at(-1).open &&
-                !document.querySelector('#risk, #systemic, #priority') && !admin.querySelector('small') &&
+                !document.querySelector('#risk, #systemic, #priority, #fleet, #evidence') && !admin.querySelector('small') &&
                 visible.length > 0 && visible.every(card => ['critical', 'high'].includes(card.dataset.severity));
         })()`);
         assert.ok(structure, 'Incorrect report chapters or initial findings');
@@ -202,9 +210,16 @@ try {
             search.value = id;
             search.dispatchEvent(new Event('input'));
             const positiveSearch = !row.classList.contains('hidden');
+            document.querySelector('[data-matrix-filter="high"]').click();
+            const high = !row.classList.contains('hidden') && rows.every(item =>
+                item.classList.contains('hidden') || item.dataset.severity === 'high');
+            document.querySelector('[data-matrix-filter="critical"]').click();
+            const switched = row.classList.contains('hidden') && detail.classList.contains('hidden') &&
+                control.getAttribute('aria-expanded') === 'false';
             search.value = 'CVE-2099-9999999999';
             search.dispatchEvent(new Event('input'));
-            const searching = positiveSearch && rows.every(item => item.classList.contains('hidden'));
+            const searching = positiveSearch && rows.every(item => item.classList.contains('hidden')) &&
+                !document.getElementById('no-software-matches').classList.contains('hidden');
             const filter = document.querySelector('[data-matrix-filter="vulnerable"]');
             search.value = '';
             filter.click();
@@ -223,7 +238,9 @@ try {
             window.dispatchEvent(new Event('beforeprint'));
             const printing = rows.every(item => !item.classList.contains('hidden') && !item.nextElementSibling.classList.contains('hidden'));
             window.dispatchEvent(new Event('afterprint'));
-            return { expanded, independent, sorting, searching, filtering, references, identifiers, printing, weights };
+            const priority = [...document.querySelectorAll('#remediation .priority-cell')].every(cell =>
+                /^P[123]$/.test(cell.textContent.trim()) && cell.scrollWidth <= cell.clientWidth + 1);
+            return { expanded, independent, sorting, searching, filtering, references, identifiers, printing, high, switched, priority, weights };
         })()`);
         const { weights, ...checks } = behavior;
         assert.deepEqual(weights, ['400', '400', '500', '600', '700']);

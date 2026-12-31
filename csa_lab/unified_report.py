@@ -26,6 +26,7 @@ from csa_console.sessions import AssessmentSessionService
 from csa_console.storage import AssessmentStorage
 from csa_lab.bitlocker_presentation import bitlocker_presentation
 from csa_lab.branding import logo_style
+from csa_lab.remediation_xlsx import remediation_workbook
 from frameworks.loader import load_pack
 from frameworks.models import FrameworkPack
 from knowledge.repository import KnowledgeRepository
@@ -87,6 +88,7 @@ class UnifiedReportGenerator:
             value, ensure_ascii=False, indent=2, sort_keys=True
         )
         self.environment.filters["cve_percent"] = lambda value: "Not established" if value is None else f"{value:.1f}%"
+        self.environment.filters["remediation_workbook"] = remediation_workbook
 
     def build_model(
         self,
@@ -296,17 +298,21 @@ class UnifiedReportGenerator:
         }
         for action in remediation_plan:
             action["owner"] = "CSA" if action.get("kind") == "CVE_REVIEW" else "Customer"
+            identifiers = {item["anchor"]: item["cveIds"] for item in action.get("installationCves", [])}
             action["targets"] = sorted(
-                (installations[link["anchor"]] for link in action.get("softwareLinks", [])
+                ({**installations[link["anchor"]], "installationAnchor": link["anchor"],
+                  "cveIds": identifiers.get(link["anchor"], []), "vendorAdvisoryUrls": link["sources"]}
+                 for link in action.get("softwareLinks", [])
                  if link["anchor"] in installations),
-                key=lambda target: (target["endpoint"], target["software"], target["version"]),
+                key=lambda target: (target["endpoint"], target["software"], target["version"], target["installationAnchor"]),
             )
+            # The software targets already carry the endpoint anchor. Controls
+            # and legacy summaries use the assessment's disambiguated labels.
+            affected = {target["anchor"]: target["endpoint"] for target in action["targets"]}
+            if not affected:
+                affected = {endpoint_anchor_by_name[name]: name for name in action["affectedEndpoints"]}
             action["affectedEndpointLinks"] = [
-                {
-                    "name": name,
-                    "anchor": endpoint_anchor_by_name.get(name, "endpoints"),
-                }
-                for name in action["affectedEndpoints"]
+                {"name": name, "anchor": anchor} for anchor, name in sorted(affected.items(), key=lambda pair: pair[1])
             ]
         anchors_by_device = {row["deviceId"]: row["anchorId"] for row in endpoints}
         for finding in fleet_findings:
@@ -369,7 +375,7 @@ class UnifiedReportGenerator:
         antivirus_attention = _antivirus_attention(endpoints)
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.5",
+            "reportVersion": "CSA-5.7.1.6",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -2664,9 +2670,15 @@ def _software_security_overview(endpoints, exposure, plan, findings):
     anchors = {(row["normalizedVendor"].casefold(), row["normalizedProduct"].casefold(), row["installedVersion"]): row["anchorId"]
                for row in findings if row.get("kind") == "SOFTWARE_CVE"}
     actions = defaultdict(list)
+    cve_actions = defaultdict(list)
     for action in plan:
         for link in action.get("softwareLinks", []):
             actions[link["anchor"]].append(action)
+        for target in action.get("installationCves", []):
+            for cve_id in target["cveIds"]:
+                cve_actions[target["anchor"], cve_id].append(
+                    {"anchor": action["anchorId"], "priority": action["priority"]}
+                )
     grouped = {}
     for endpoint in endpoints:
         for software in endpoint.get("softwareResults", []):
@@ -2725,6 +2737,11 @@ def _software_security_overview(endpoints, exposure, plan, findings):
                            "LIFECYCLE": "Replace or upgrade", "CVE_REVIEW": "CSA review"}.get(action["kind"], "Review finding")}
                           for action in row["actions"].values()]
         for cve in row["cves"]:
+            for installation in cve["installations"]:
+                installation["verifiedFix"] = (
+                    _installation_fix([installation]) if installation["applicability"] == "CONFIRMED" else None
+                )
+                installation["actionLinks"] = cve_actions[installation["softwareAnchor"], installation["cveId"]]
             cve["references"] = sorted({url for installation in cve["installations"] for url in installation["vendorAdvisoryUrls"]})
             cve["hasNvdEvidence"] = any(not installation["discoveryEvidence"] or any(
                 source.get("provider") == "NVD" for source in installation["discoveryEvidence"]
@@ -3425,8 +3442,8 @@ def _runtime_fixes(relation):
             or relation.get("lifecycleStatus") not in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
         return set()
     proven = {entry["fixedVersion"] for entry in relation.get("discoveryEvidence", [])
-              if entry.get("state") == "AFFECTED" and not entry.get("stale") and entry.get("fixedVersion")
-              and entry.get("provider") in {"MSRC", "OSV", "GITHUB_ADVISORY"}}
+              if entry.get("fixedVersion") and entry.get("provider") in {"MSRC", "OSV", "GITHUB_ADVISORY"}
+              and _supports_fix(relation, entry, entry["fixedVersion"])}
     return {
         version for version in relation["fixedVersions"]
         if version in proven and (parts := stable_parts(version))
@@ -3499,23 +3516,31 @@ def _installation_guidance(relationships):
     }
 
 
+def _update_paths(relationships):
+    """Use the same evidence for the plan and findings, including partial fixes."""
+    installations = defaultdict(list)
+    for relation in relationships:
+        if relation["reviewState"] == "AFFECTED":
+            installations[relation["softwareAnchor"]].append(relation)
+    updates = {}
+    for anchor, rows in installations.items():
+        common = _installation_fix(rows)
+        if not common and rows[0].get("runtimeFamily"):
+            # A published runtime patch can cover a subset of the CVEs. Keep
+            # unverified CVEs in their own vendor-guidance action.
+            rows = [row for row in rows if _runtime_fixes(row)]
+            if not rows:
+                continue
+            common = _installation_fix(rows)
+        for row in rows:
+            updates[anchor, row["cveId"]] = common or _installation_fix([row])
+    return updates
+
+
 def _software_remediation(endpoints, relationships):
     """Keep distinct update paths, review actions and support migrations."""
     grouped = {}
-    node_installations = defaultdict(list)
-    for relation in relationships:
-        if (_is_node(relation) and relation["reviewState"] != "REVIEW_REQUIRED"
-                and relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
-            node_installations[relation["softwareAnchor"]].append(relation)
-    node_updates = {anchor: node_fixed_release(rows) for anchor, rows in node_installations.items()}
-    runtime_fixes = defaultdict(set)
-    runtime_cves = set()
-    for relation in relationships:
-        fixes = _runtime_fixes(relation)
-        if fixes:
-            anchor = relation["softwareAnchor"]
-            runtime_fixes[anchor].update(fixes)
-            runtime_cves.add((anchor, relation["cveId"]))
+    updates = _update_paths(relationships)
 
     def add(key, row, endpoint, anchor, label, identifiers, sources=()):
         group = grouped.setdefault(key, {
@@ -3524,8 +3549,9 @@ def _software_remediation(endpoints, relationships):
         })
         group["affectedEndpoints"].add(endpoint)
         group["relatedFindings"].update(identifiers)
-        group["sources"].update(link for raw in sources if (link := safe_https(raw)))
-        group["softwareLinks"][anchor] = {"anchor": anchor, "label": label}
+        links = group["softwareLinks"].setdefault(anchor, {"anchor": anchor, "label": label, "sources": set()})
+        links["sources"].update(link for raw in sources if (link := safe_https(raw)))
+        group["sources"].update(links["sources"])
         if identifiers:
             group["installationCves"].setdefault(anchor, set()).update(identifiers)
         return group
@@ -3536,17 +3562,14 @@ def _software_remediation(endpoints, relationships):
         review = relation["reviewState"] == "REVIEW_REQUIRED"
         unsupported = relation.get("lifecycleStatus") == "OUT_OF_SUPPORT"
         architecture = relation.get("architecture")
-        fixes = () if review else tuple(sorted(set(relation["fixedVersions"])))
-        key_path = fixes or (version,)
-        if not review and _is_node(relation):
-            supported = relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}
-            shared = node_updates.get(relation["softwareAnchor"]) if supported else None
-            update = (shared or node_fixed_release([relation])) if supported else None
-            fixes = (update,) if update else ()
-            key_path = fixes or (version, relation["cveId"])
-        if (relation["softwareAnchor"], relation["cveId"]) in runtime_cves:
-            fixes = (max(runtime_fixes[relation["softwareAnchor"]], key=stable_parts),)
-            key_path = fixes
+        update = None if review else updates.get((relation["softwareAnchor"], relation["cveId"]))
+        key_path = (update,) if update else (version,)
+        if not review and not update and relation["fixedVersions"]:
+            # Different vendor update paths retain their own CVE and advisory
+            # scope even when a release cannot be recommended to the customer.
+            key_path = tuple(sorted(set(relation["fixedVersions"])))
+        if not review and not update and _is_node(relation):
+            key_path = (version, relation["cveId"])
         key = (vendor.casefold(), product.casefold(), architecture, "review" if review else "update", key_path)
         if review:
             action = f"Verify CVE applicability for {name} {version} against the listed vendor conditions."
@@ -3555,8 +3578,8 @@ def _software_remediation(endpoints, relationships):
                       else "The installed software requires an applicability review.")
             if relation.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT":
                 key = (*key, "SOURCE_CONFLICT")
-        elif fixes:
-            action = f"Remediate {name} using the vendor-listed fixed versions {', '.join(fixes)} or the applicable vendor mitigation."
+        elif update:
+            action = f"Remediate {name} using the vendor-listed fixed version {update} or the applicable vendor mitigation."
             reason = "The affected installations share a documented vendor update path."
         else:
             action = f"Check vendor guidance and update affected {name} {version} to a supported fixed release or apply a mitigation."
@@ -3573,7 +3596,17 @@ def _software_remediation(endpoints, relationships):
                 if review else "Recollect the installed version or mitigation evidence and rerun CVE analysis."
             ),
         }, relation["endpoint"], relation["softwareAnchor"], f"{name} {version}",
-            [relation["cveId"]], [relation["recordUrl"], *relation["vendorAdvisoryUrls"]])
+            [relation["cveId"]], relation["vendorAdvisoryUrls"])
+        if record := safe_https(relation["recordUrl"]):
+            group["sources"].add(record)
+        if not review and not unsupported and group["action"] != action:
+            # A common action must also be safe for installations with weaker
+            # evidence. The target list retains their individual versions.
+            group["action"] = (
+                f"Check vendor guidance for each affected {name} installation. "
+                "Choose a supported fixed release or apply a mitigation."
+            )
+            group["reason"] = "The update path needs confirmation for the listed installations."
         _set_action_priority(group, relation["severity"], kev=relation["knownExploited"], review=review,
                              unsupported=unsupported)
 
@@ -3611,9 +3644,12 @@ def _software_remediation(endpoints, relationships):
         {**{key: value for key, value in row.items() if key != "_priorityKey"},
          "anchorId": "action-software-" + sha256_value(key).split(":", 1)[1][:16],
          "affectedEndpoints": sorted(row["affectedEndpoints"]), "relatedFindings": sorted(row["relatedFindings"]),
-         "softwareLinks": sorted(row["softwareLinks"].values(), key=lambda link: (link["label"], link["anchor"])),
+         "softwareLinks": [
+             {**link, "sources": sorted(link["sources"])}
+             for link in sorted(row["softwareLinks"].values(), key=lambda link: (link["label"], link["anchor"]))
+         ],
          "installationCves": [
-             {**row["softwareLinks"][anchor], "cveIds": sorted(ids)}
+             {"anchor": anchor, "label": row["softwareLinks"][anchor]["label"], "cveIds": sorted(ids)}
              for anchor, ids in sorted(row["installationCves"].items())
          ],
          "sources": sorted(row["sources"])}
@@ -3920,6 +3956,24 @@ def _framework_mapping_metadata(
     """Resolve report-safe source metadata for one knowledge mapping."""
 
     packs = _report_framework_packs()
+    if framework == "NIS2" or framework.upper().startswith("ISO"):
+        pack = packs.get(framework)
+        if not pack:
+            return []
+        return [
+            {
+                "framework": framework, "controlId": control.control_id,
+                "controlTitle": control.title, "controlSourceTitle": pack.name,
+                "controlSourceUrl": mapping.source_reference or pack.source.reference,
+                "sourceVersion": pack.version, "contentNotice": mapping.rationale,
+                "mappingStatus": mapping.status.value,
+            }
+            for control in pack.controls if control.control_id == control_id
+            for mapping in control.mappings if mapping.rule_id == rule_id
+            if framework == "NIS2" or (
+                mapping.status.value == "VALIDATED" and mapping.rationale and safe_https(mapping.source_reference)
+            )
+        ]
     if framework == "E-ITS" and "EITS" in packs:
         pack = packs["EITS"]
         mappings = []
@@ -3982,6 +4036,7 @@ def _report_framework_packs() -> dict[str, FrameworkPack]:
 
     paths = {
         "EITS": FRAMEWORK_ROOT / "eits" / "2026" / "pack.json",
+        "NIS2": FRAMEWORK_ROOT / "nis2" / "eu-2022-2555" / "pack.json",
         "CIS": (
             FRAMEWORK_ROOT
             / "cis"
