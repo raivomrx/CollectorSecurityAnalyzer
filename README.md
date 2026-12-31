@@ -2,12 +2,12 @@
 
 ## Download Collector Security Analyzer (CSA) for Windows
 
-### Latest verified pilot installer, version 5.7.1.6
+### Latest verified pilot installer, version 5.7.2
 
-**[Download the Windows 5.7.1.6 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52929152578/artifacts/18314644097)**
+**[Download the Windows 5.7.2 installer (.zip)](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52944087862/artifacts/18321601344)**
 
 1. **Sign in to GitHub**, then open the download link above. On the
-   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52929152578),
+   [verified build page](https://github.com/raivomrx/CollectorSecurityAnalyzer/actions/runs/52944087862),
    the same download is under **Artifacts → CSA-Lab-Setup**.
 2. Extract the downloaded ZIP and run **CSA-Lab-Setup.exe**.
 3. Open an existing assessment and select **Retry analysis** to recover a failed
@@ -15,21 +15,22 @@
    **new assessment** and collect with the updated Collector. Older pseudonyms
    receive stable endpoint labels.
 
-The [5.7.1.6 remediation workbook and report update](docs/sprint-5.7.1.6-remediation-workbook.md)
-adds an offline Excel download, exact software severity filters and evidence checks
-for update recommendations. Generate a report from accepted results and select
-**Download remediation plan (.xlsx)** in section 07. Use **Run CVE Analysis**
-to refresh vulnerability results.
+The [5.7.2 passive NTLM audit and remediation workbook](docs/sprint-5.7.2-ntlm-audit-and-remediation.md)
+shows local policy, log visibility and seven days of NTLM event counts per device.
+Collect with 5.7.2 for the new audit. Older assessments show missing log evidence.
+Generate a report from accepted results and select **Download remediation plan (.xlsx)**
+in section 07. Devices sharing a finding and an applicable fix appear in one row.
+Use **Run CVE Analysis** to refresh vulnerability results.
 
 The ZIP also contains `SHA256SUMS.txt` and `BUILD-INFO.md`. The customer Join
 page offers a Collector `.exe` and one-paste PowerShell/CMD Quick Run.
 
-Installer **5.7.1.6** was built on **2026-12-31 at 10:12:23 Europe/Tallinn**.
-It uses [source commit 09a8651](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/09a8651486e8201fa86503896c908c6b3e50fa4e).
+Installer **5.7.2** was built on **2026-12-31 at 12:01:16 Europe/Tallinn**.
+It uses [source commit 6304673](https://github.com/raivomrx/CollectorSecurityAnalyzer/commit/6304673d15ae58384a5ff71997493e47dee85ed8).
 The SHA-256 below is for `CSA-Lab-Setup.exe`.
 
 ```text
-3126a8e3e22dd1521fce4455e50a55b88dbb70a54f30cc20c46d1fcd536b8e2d
+98411f83e546dff2fae581b4402c61b31f134cf14051e863da94807000451f2f
 ```
 
 **UNSIGNED LAB ONLY — authorized private pilot candidate.** Public release remains
