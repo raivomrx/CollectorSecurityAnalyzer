@@ -32,6 +32,7 @@ from frameworks.models import FrameworkPack
 from knowledge.repository import KnowledgeRepository
 from evidence.bitlocker import resolve_bitlocker
 from evidence.credential_posture import credential_posture
+from evidence.ntlm import ntlm_audit
 from evidence.identity_posture import identity_posture
 from evidence.administrative_privileges import administrative_privilege_posture
 from software.identity import canonical_family
@@ -284,6 +285,7 @@ class UnifiedReportGenerator:
             risk_control_findings,
             cve,
         )
+        anchors_by_device = {row["deviceId"]: row["anchorId"] for row in endpoints}
         endpoint_anchor_by_name = {
             item["displayName"]: item["anchorId"] for item in endpoints
         }
@@ -296,6 +298,7 @@ class UnifiedReportGenerator:
             }
             for endpoint in endpoints for software in endpoint["softwareResults"]
         }
+        controls = {item["ruleId"]: item for item in fleet_findings if item.get("kind") != "SOFTWARE_CVE"}
         for action in remediation_plan:
             action["owner"] = "CSA" if action.get("kind") == "CVE_REVIEW" else "Customer"
             identifiers = {item["anchor"]: item["cveIds"] for item in action.get("installationCves", [])}
@@ -311,10 +314,26 @@ class UnifiedReportGenerator:
             affected = {target["anchor"]: target["endpoint"] for target in action["targets"]}
             if not affected:
                 affected = {endpoint_anchor_by_name[name]: name for name in action["affectedEndpoints"]}
-            action["affectedEndpointLinks"] = [
-                {"name": name, "anchor": anchor} for anchor, name in sorted(affected.items(), key=lambda pair: pair[1])
-            ]
-        anchors_by_device = {row["deviceId"]: row["anchorId"] for row in endpoints}
+            action["affectedEndpointLinks"] = []
+            for anchor, name in sorted(affected.items(), key=lambda pair: pair[1]):
+                ids = set(identifiers.get(anchor, ()))
+                for target in action["targets"]:
+                    if target["anchor"] == anchor:
+                        ids.update(target["cveIds"])
+                for rule_id in action["relatedFindings"]:
+                    if rule_id in controls and any(anchors_by_device[device] == anchor
+                                                   for device in controls[rule_id]["deviceIds"]):
+                        ids.add(rule_id)
+                action["affectedEndpointLinks"].append({"name": name, "anchor": anchor, "relatedFindings": sorted(ids)})
+            action["controlTitles"] = {
+                key: controls[key]["title"] for key in action["relatedFindings"] if key in controls
+            }
+            if not action.get("kind"):
+                verb, _, rest = action["action"].partition(" ")
+                action["action"] = f"{verb.upper()} {rest}" if verb.casefold() in {
+                    "apply", "check", "configure", "disable", "enable", "enforce", "ensure", "investigate",
+                    "remove", "replace", "restore", "restrict", "review", "set", "update", "use", "verify",
+                } else f"REVIEW the following recommendation. {action['action']}"
         for finding in fleet_findings:
             anchor_source = (
                 finding.get("fleetFindingId")
@@ -375,7 +394,7 @@ class UnifiedReportGenerator:
         antivirus_attention = _antivirus_attention(endpoints)
         model: dict[str, Any] = {
             "reportType": "UNIFIED_ASSESSMENT",
-            "reportVersion": "CSA-5.7.1.6",
+            "reportVersion": "CSA-5.7.2",
             "generatedAt": generated_at,
             "dataClassification": "Confidential - Security Assessment Data",
             "containsPersonalData": True,
@@ -840,6 +859,7 @@ class UnifiedReportGenerator:
             "unsupportedSoftwareCount": unsupported_count,
             "bitLocker": bitlocker,
             "malwareProtection": malware_protection,
+            "ntlmAudit": ntlm_audit(evidence),
             "credentialPosture": credential_posture([
                 setting for group in ("networkConfiguration", "securityPolicies", "endpointProtection")
                 for setting in evidence.get(group, {}).get("settings", [])
@@ -3572,21 +3592,21 @@ def _software_remediation(endpoints, relationships):
             key_path = (version, relation["cveId"])
         key = (vendor.casefold(), product.casefold(), architecture, "review" if review else "update", key_path)
         if review:
-            action = f"Verify CVE applicability for {name} {version} against the listed vendor conditions."
+            action = f"CHECK CVE applicability for {name} {version} against the listed vendor conditions."
             reason = ("Source conflict: compare the opposing applicability evidence for this installation."
                       if relation.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT"
                       else "The installed software requires an applicability review.")
             if relation.get("sourceResolution", {}).get("status") == "SOURCE_CONFLICT":
                 key = (*key, "SOURCE_CONFLICT")
         elif update:
-            action = f"Remediate {name} using the vendor-listed fixed version {update} or the applicable vendor mitigation."
+            action = f"UPDATE {name} to the vendor-listed fixed version {update} or apply the vendor mitigation."
             reason = "The affected installations share a documented vendor update path."
         else:
-            action = f"Check vendor guidance and update affected {name} {version} to a supported fixed release or apply a mitigation."
+            action = f"CHECK vendor guidance and UPDATE affected {name} {version} installations to a supported fixed release or apply a mitigation."
             reason = "Vulnerability applicability is established for the affected installations."
         if unsupported and not review:
             key = (vendor.casefold(), product.casefold(), architecture, "vendor support", (version,))
-            action = f"Replace or upgrade unsupported {name} {version}. Verify application dependencies and select a supported release that addresses the listed CVEs."
+            action = f"REPLACE or UPGRADE unsupported {name} {version}. Verify application dependencies and select a supported release that addresses the listed CVEs."
             reason = "Vendor support has ended and these installations have affected CVEs."
         group = add(key, {
             "action": action, "reason": reason, "riskReduction": "Review" if review else "Unknown",
@@ -3603,8 +3623,8 @@ def _software_remediation(endpoints, relationships):
             # A common action must also be safe for installations with weaker
             # evidence. The target list retains their individual versions.
             group["action"] = (
-                f"Check vendor guidance for each affected {name} installation. "
-                "Choose a supported fixed release or apply a mitigation."
+                f"CHECK vendor guidance and UPDATE affected {name} installations "
+                "to a supported fixed release or apply a mitigation."
             )
             group["reason"] = "The update path needs confirmation for the listed installations."
         _set_action_priority(group, relation["severity"], kev=relation["knownExploited"], review=review,
@@ -3619,7 +3639,7 @@ def _software_remediation(endpoints, relationships):
             name, version = _product_label(row), _customer_version(row)
             key = (*_software_identity_key(row)[:2], row.get("architecture"), "vendor support", (version,))
             item = add(key, {
-                "action": f"Replace or upgrade unsupported {name} {version} to a vendor-supported release. Remove it if unused.",
+                "action": f"REPLACE or UPGRADE unsupported {name} {version} to a vendor-supported release. Remove it if unused.",
                 "reason": "Vendor support for the installed release has ended.",
                 "riskReduction": "Maintenance",
                 "kind": "LIFECYCLE",
@@ -3632,7 +3652,7 @@ def _software_remediation(endpoints, relationships):
         ids = sorted(set(summary.get("summaryOnlyConfirmedCveIds", ())) | set(summary.get("summaryOnlyPossibleCveIds", ())))
         if ids:
             item = add(("legacy", "verify installation attribution"), {
-                "action": "Reanalyse legacy CVE findings to identify the installed software and verify applicability.",
+                "action": "REANALYSE legacy CVE findings to identify the installed software and verify applicability.",
                 "reason": "The stored CVE summary identifies CVEs without installation-level evidence.",
                 "riskReduction": "Review", "priority": "P3", "priorityBasis": "Verify installation attribution",
                 "kind": "CVE_REVIEW",

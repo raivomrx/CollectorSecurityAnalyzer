@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from collector_schema.enums import CollectionStatus, ConfigurationSource
+from evidence.ntlm import valid_ntlm_summary
 
 
 class CollectorSchemaError(ValueError):
@@ -64,6 +65,8 @@ def validate_v2_document(data: dict[str, Any]) -> list[str]:
 def _validate_setting(setting: dict[str, Any]) -> None:
     """Validate one security setting dictionary."""
 
+    if setting.get("settingId") == "NTLM_OPERATIONAL_SUMMARY" and not valid_ntlm_summary(setting):
+        raise CollectorSchemaError("Invalid NTLM Operational summary")
     try:
         CollectionStatus(setting.get("collectionStatus", ""))
     except ValueError as error:

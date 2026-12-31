@@ -193,14 +193,14 @@ def workbook_rows(encoded):
         cells = sheet.findall(".//{*}c")
         assert all(cell.get("t") == "inlineStr" and cell.find("{*}f") is None for cell in cells)
         assert sheet.find(".//{*}pane").get("topLeftCell") == "A2"
-        assert sheet.find(".//{*}autoFilter").get("ref") == f'A1:O{len(sheet.findall(".//{*}row"))}'
+        assert sheet.find(".//{*}autoFilter").get("ref") == f'A1:L{len(sheet.findall(".//{*}row"))}'
         assert all(item.get("wrapText") == "1" for item in ElementTree.fromstring(
             book.read("xl/styles.xml")).findall(".//{*}alignment"))
         return [[cell.findtext("{*}is/{*}t") for cell in row] for row in sheet.findall(".//{*}row")]
 
 
 class RemediationWorkbookTests(TestCase):
-    def test_device_rows_are_text_and_keep_installations_and_advisories_separate(self):
+    def test_grouped_rows_keep_each_computers_installations_and_advisories(self):
         def target(anchor, version, cve, url):
             return {"anchor": anchor, "software": "=Tööriist õäöü", "version": version,
                     "cveIds": [cve], "vendorAdvisoryUrls": [url]}
@@ -209,8 +209,10 @@ class RemediationWorkbookTests(TestCase):
             "priority": "P1", "anchorId": "action-0007", "owner": "Customer", "action": "+Kontrolli",
             "reason": "-Põhjus", "priorityBasis": "KEV", "verificationGuidance": "@Tõenda",
             "relatedFindings": ["CVE-2099-10001", "CVE-2099-10002", "CVE-2099-10003"],
-            "affectedEndpointLinks": [{"anchor": "one", "name": "PC (Endpoint 01)"},
-                                      {"anchor": "two", "name": "PC (Endpoint 02)"}],
+            "affectedEndpointLinks": [
+                {"anchor": "one", "name": "PC (Endpoint 01)", "relatedFindings": ["CVE-2099-10001", "CVE-2099-10002"]},
+                {"anchor": "two", "name": "PC (Endpoint 02)", "relatedFindings": ["CVE-2099-10003"]},
+            ],
             "targets": [
                 target("one", "01.2.0", "CVE-2099-10001", "https://vendor.example/1"),
                 target("one", "02.3.0", "CVE-2099-10002", "https://vendor.example/2"),
@@ -218,24 +220,57 @@ class RemediationWorkbookTests(TestCase):
             ],
         }
         control = {**action, "priority": "P2", "anchorId": "action-0008", "owner": "CSA",
-                   "affectedEndpointLinks": action["affectedEndpointLinks"][:1],
-                   "targets": [], "relatedFindings": ["FW-001"]}
+                   "affectedEndpointLinks": [{**device, "relatedFindings": ["FW-001"]}
+                                             for device in action["affectedEndpointLinks"]],
+                   "controlTitles": {"FW-001": "Firewall profile"}, "targets": [], "relatedFindings": ["FW-001"]}
         encoded = remediation_workbook([control, action])
         self.assertEqual(encoded, remediation_workbook([control, action]))
-        headers, first, second, check = workbook_rows(encoded)
+        headers, first, check = workbook_rows(encoded)
+        self.assertEqual(headers[:4], ["Prioriteet", "Leid", "Mõjutatud arvutid", "Parandustegevus"])
         self.assertEqual(headers[-4:], ["Vastutaja", "Tähtaeg", "Staatus", "Märkused"])
-        self.assertEqual(first[:5], ["P1", "PC (Endpoint 01)", "action-0007", "Customer", "+Kontrolli"])
-        self.assertEqual(first[5:7], ["=Tööriist õäöü\n=Tööriist õäöü", "01.2.0\n02.3.0"])
-        self.assertEqual(first[7:11], ["KEV\n-Põhjus", "CVE-2099-10001\nCVE-2099-10002",
-                                       "https://vendor.example/1\nhttps://vendor.example/2", "@Tõenda"])
-        self.assertEqual(second[1:3], ["PC (Endpoint 02)", "action-0007"])
-        self.assertEqual(second[6:10], ["03.4.0", "KEV\n-Põhjus", "CVE-2099-10003", "https://vendor.example/3"])
-        self.assertEqual(check[:4], ["P2", "PC (Endpoint 01)", "action-0008", "CSA"])
-        self.assertEqual(check[5:10], ["", "", "KEV\n-Põhjus", "FW-001", ""])
-        self.assertTrue(all(not any(row[-4:]) for row in (first, second, check)))
+        self.assertNotIn("Tegevuse ID", headers)
+        self.assertNotIn("Omanik", headers)
+        self.assertEqual(first[:4], [
+            "P1", "PC (Endpoint 01): =Tööriist õäöü 01.2.0\n=Tööriist õäöü 02.3.0\nPC (Endpoint 02): =Tööriist õäöü 03.4.0",
+            "PC (Endpoint 01), PC (Endpoint 02)", "+Kontrolli",
+        ])
+        self.assertEqual(first[4:8], [
+            "KEV\n-Põhjus", "PC (Endpoint 01): CVE-2099-10001, CVE-2099-10002\nPC (Endpoint 02): CVE-2099-10003",
+            "PC (Endpoint 01): https://vendor.example/1\nhttps://vendor.example/2\nPC (Endpoint 02): https://vendor.example/3",
+            "@Tõenda",
+        ])
+        self.assertEqual(check[:4], ["P2", "Firewall profile", "PC (Endpoint 01), PC (Endpoint 02)", "+Kontrolli"])
+        self.assertEqual(check[5:7], ["FW-001", ""])
+        self.assertTrue(all(not any(row[-4:]) for row in (first, check)))
 
 
 class ReportClarityTests(Sprint5TestCase):
+    def test_summary_only_cves_keep_their_device_when_installation_details_are_missing(self):
+        generator = prepare_clarity_report(self, same_name=True)
+        aid = self.assessment.assessment_id
+        for index in range(2):
+            name = f"SUB-CLARITY-{index}.json"
+            findings = self.storage.read_json(aid, "findings", name)
+            summary = findings["cveSummary"]
+            summary["confirmedCveIds"].append(f"CVE-2099-9900{index}")
+            if index:
+                summary["softwareResults"] = []
+                summary["productEvaluations"] = []
+            self.storage.write_json(aid, ("findings", name), findings)
+        model = generator.build_model(aid)
+        action, = [row for row in model["remediationPlan"] if row["action"].startswith("REANALYSE")]
+        html = generator.generate(aid).read_text(encoding="utf-8")
+        rows = workbook_rows(html.split("spreadsheetml.sheet;base64,", 1)[1].split('"', 1)[0])
+        row, = [row for row in rows if row[3] == action["action"]]
+        devices = sorted(model["endpoints"], key=lambda endpoint: endpoint["submissionId"])
+        for index, device in enumerate(devices):
+            link, = [link for link in action["affectedEndpointLinks"] if link["anchor"] == device["anchorId"]]
+            self.assertIn(f"CVE-2099-9900{index}", link["relatedFindings"])
+            self.assertNotIn(f"CVE-2099-9900{1-index}", link["relatedFindings"])
+            self.assertIn(f'{device["displayName"]}: ' + ", ".join(link["relatedFindings"]), row[5])
+        self.assertNotIn("CVE-2099-70000", row[5])
+        self.assertTrue(any("CVE-2099-70000" in row[5] for row in rows if row[3] != action["action"]))
+
     def test_framework_chapter_reflects_only_present_mappings(self):
         generator = prepare_clarity_report(self)
         model = generator.build_model(self.assessment.assessment_id)
@@ -302,11 +337,11 @@ class ReportClarityTests(Sprint5TestCase):
         for i, (name, version, _, _) in enumerate(cases):
             cve = f"CVE-2099-9000{i}"
             action, = [a for a in model["remediationPlan"] if cve in a["relatedFindings"]]
-            row, = [work for work in book if work[2] == action["anchorId"]]
+            row, = [work for work in book if work[3] == action["action"]]
             self.assertEqual(row[0], "P1")
-            self.assertIn(cve, row[8])
-            self.assertIn(f"https://vendor.example/security/{i}", row[9])
-            self.assertEqual(row[4], action["action"])
+            self.assertIn(cve, row[5])
+            self.assertIn(f"https://vendor.example/security/{i}", row[6])
+            self.assertEqual(row[3], action["action"])
             finding, = [x for x in model["findings"] if x.get("software") == name + " Application"]
             card = html.split(f'id="finding-details-{finding["anchorId"]}"', 1)[1].split("</article>", 1)[0]
             detail = html.split('id="endpoints"', 1)[1].split(
@@ -317,7 +352,7 @@ class ReportClarityTests(Sprint5TestCase):
             matrix = matrix.split('<article class="cve-detail">', 1)[1].split("</article>", 1)[0]
             self.assertIn(f'href="#{action["anchorId"]}"', matrix)
             self.assertEqual(version in matrix, i == 0)
-            for view in (card, detail, plan, row[4]):
+            for view in (card, detail, plan, row[3]):
                 self.assertEqual(version in view, i == 0)
                 if i:
                     self.assertIn("vendor guidance", view)
@@ -405,6 +440,9 @@ class ReportClarityTests(Sprint5TestCase):
                          {item["anchorId"] for item in devices})
         html = generator.generate(aid).read_text(encoding="utf-8")
         card = html.split(f'id="finding-details-{shared["anchorId"]}"', 1)[1].split("</article>", 1)[0]
+        book = workbook_rows(html.split("spreadsheetml.sheet;base64,", 1)[1].split('"', 1)[0])
+        shared_rows = [row for row in book if "Shared Application" in row[1]]
+        self.assertEqual(len(shared_rows), 2)
         for index, device in enumerate(devices):
             own, = [row for row in device["deviceFindings"] if row.get("software") == "Shared Application"]
             self.assertEqual(own["severity"], ("CRITICAL", "HIGH")[index])
@@ -430,6 +468,14 @@ class ReportClarityTests(Sprint5TestCase):
             target, = [row for row in model["remediationPlan"] if row["anchorId"] == action["anchor"]]
             self.assertEqual([device["anchorId"]], [item["anchor"] for item in target["targets"]])
             self.assertEqual(target["relatedFindings"], own["cveIds"])
+            work, = [row for row in shared_rows if row[2] == device["displayName"]]
+            self.assertEqual(work[3], target["action"])
+            self.assertEqual(work[5], own["cveIds"][0])
+            self.assertEqual(work[6], advisories[index])
+            if fixes[index]:
+                self.assertIn(fixes[index], work[3])
+            else:
+                self.assertTrue(work[3].startswith("CHECK vendor guidance"))
             self.assertIn(advisories[index], target["sources"])
             self.assertNotIn(advisories[1-index], target["sources"])
             guidance = card.split(f'<strong>{device["displayName"]}</strong>', 1)[1].split("</section>", 1)[0]
@@ -640,8 +686,10 @@ class ReportClarityTests(Sprint5TestCase):
                          {first["anchorId"]: "2.4.2", second["anchorId"]: "2.4.3"})
         html = generator.generate(aid).read_text(encoding="utf-8")
         workbook = workbook_rows(html.split("spreadsheetml.sheet;base64,", 1)[1].split('"', 1)[0])
-        self.assertEqual({row[1]: row[6] for row in workbook if row[2] == shared["anchorId"]},
-                         {first["displayName"]: "2.4.2", second["displayName"]: "2.4.3"})
+        row, = [row for row in workbook if row[3] == shared["action"]]
+        self.assertEqual(row[2], ", ".join(sorted([first["displayName"], second["displayName"]])))
+        for device, version in ((first, "2.4.2"), (second, "2.4.3")):
+            self.assertIn(f'{device["displayName"]}: Fixture Product 000 {version}', row[1])
         summary = html.split('<section id="executive"', 1)[1].split("</section>", 1)[0]
         self.assertNotIn("Priority actions for", summary)
         self.assertNotIn("View all", summary)

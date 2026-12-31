@@ -136,7 +136,7 @@ class ReportPolicyTests(unittest.TestCase):
         self.assertEqual((grouped["priority"], len(grouped["relatedFindings"])), ("P2", 2))
         review, = [row for row in first if "CVE-2099-4022" in row["relatedFindings"]]
         self.assertEqual((review["kind"], review["priority"]), ("CVE_REVIEW", "P1"))
-        self.assertTrue(review["action"].startswith("Verify CVE applicability"))
+        self.assertTrue(review["action"].startswith("CHECK CVE applicability"))
 
     def test_password_card_counts_distinct_local_failures_and_unresolved_endpoints(self):
         def endpoint(key, scope, status, minimum):

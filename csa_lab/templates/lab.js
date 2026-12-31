@@ -263,6 +263,7 @@
     const heading = document.createElement("h3");
     heading.textContent = item.displayName;
     const list = document.createElement("dl");
+    const ntlm = item.ntlmAudit;
     const values = {
       "Submission ID": item.submissionId,
       "Transport": item.transport,
@@ -273,6 +274,15 @@
       "Local admin member": item.localAdministratorMember === null ? "UNKNOWN" : item.localAdministratorMember ? "YES" : "NO",
       "Coverage": `${item.coveragePercent}%`,
       "Receipt": item.receiptStatus,
+      ...(ntlm?.state ? {
+        "NTLM Operational": ntlm.state.replaceAll("_", " "),
+        "NTLM observation window": ntlm.window || "Not collected",
+        "NTLM audit policy": ntlm.auditStatus,
+        "NTLM policy evidence": ntlm.policies.map(policy => `${policy.label} · ${policy.value} (${policy.source})`).join(" / "),
+        "NTLM events": ntlm.auditCount === null ? "Unavailable" : `Audit ${ntlm.auditCount} · Blocked ${ntlm.blockedCount}`,
+        "NTLM event types": ntlm.events.map(event => `${event.id} · ${event.direction} · ${event.count}`).join(" / ") || "—",
+        "NTLM audit result": ntlm.message + " " + ntlm.scope,
+      } : {}),
       ...(item.analysisError?.code ? { "Analysis error": [item.analysisError.code, item.analysisError.stage,
         item.analysisError.errorType, item.analysisError.osCode].filter(Boolean).join(" · ") } : {}),
       "Evidence digest": item.evidenceDigest,

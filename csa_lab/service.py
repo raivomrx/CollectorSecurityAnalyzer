@@ -46,6 +46,7 @@ from csa_console.portal import (
 )
 from csa_console.pipeline import ConsoleAnalysisPipeline
 from csa_console.serde import model_to_dict
+from evidence.ntlm import ntlm_audit
 from csa_console.server import ConsoleHttpsServer
 from csa_console.sessions import AssessmentSessionService
 from csa_console.storage import AssessmentStorage
@@ -110,7 +111,7 @@ class LabApplicationService:
         self._secret = self._load_or_create_join_secret()
         self._application_audit().append(
             "application_started",
-            {"version": "5.7.1.6", "processId": os.getpid()},
+            {"version": "5.7.2", "processId": os.getpid()},
         )
         self.detect_recovery_items()
         self._recover_cve_jobs()
@@ -771,6 +772,7 @@ class LabApplicationService:
                     receipt_status=receipt_status,
                     evidence_digest=str(endpoint.get("evidenceSetDigest", "")),
                     severity_counts=dict(sorted(severity_counts.items())),
+                    ntlm_audit=ntlm_audit(evidence),
                     capability_gaps=[
                         value for value in limitations if isinstance(value, dict)
                     ],
@@ -1395,7 +1397,7 @@ class LabApplicationService:
         summary = {
             "schemaVersion": "5.2",
             "generatedAt": utc_text(),
-            "applicationVersion": "5.7.1.6",
+            "applicationVersion": "5.7.2",
             "assessmentCount": len(assessments),
             "assessments": assessments,
             "containsEvidence": False,

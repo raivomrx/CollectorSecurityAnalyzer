@@ -157,6 +157,8 @@
         {"id": "SMB_SERVER_SIGNING_REQUIRED", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "SMB_SERVER_SIGNING_REQUIRED", "canonical": true},
         {"id": "NETBIOS_ENABLED_ADAPTER_COUNT", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "NETBIOS_ENABLED_ADAPTER_COUNT", "canonical": true},
         {"id": "NTLM_RESTRICTION_LEVEL", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "NTLM_RESTRICTION_LEVEL", "canonical": true},
+        {"id": "NTLM_INCOMING_AUDIT_LEVEL", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "NTLM_INCOMING_AUDIT_LEVEL", "canonical": true},
+        {"id": "NTLM_OPERATIONAL_SUMMARY", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "NTLM_OPERATIONAL_SUMMARY", "canonical": true},
         {"id": "WPAD_RELEVANT_STATE", "matchType": "LITERAL", "cardinality": "SINGLE", "evidenceUnitId": "WPAD_RELEVANT_STATE", "canonical": true}
       ]
     },

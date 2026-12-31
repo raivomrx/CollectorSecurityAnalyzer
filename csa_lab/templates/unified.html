@@ -297,10 +297,10 @@
     <div class="table-scroll"><table class="remediation-table"><thead><tr><th>Priority</th><th>Action</th><th>Why</th><th>Affected endpoints</th><th>Related findings</th><th>Verification</th></tr></thead><tbody>
       {% for item in model.remediationPlan %}
       <tr id="{{ item.anchorId }}" class="searchable remediation-row" data-kind="remediation"
-          data-endpoints="{{ item.affectedEndpoints|join('|') }}" data-owner="{{ item.owner }}"
+          data-endpoints="{{ item.affectedEndpoints|join('|') }}"
           data-action="{{ item.action }}" data-reason="{{ item.reason }}" data-verification="{{ item.verificationGuidance }}">
         <td class="priority-cell"><strong>{{ item.priority }}</strong></td>
-        <td data-label="Action"><strong>{{ item.owner }}</strong> · {{ item.action }}</td>
+        <td data-label="Action">{% for word in item.action.split() %}{% if loop.first or word in ["CHECK", "UPDATE", "UPGRADE", "REPLACE"] %}<strong>{{ word }}</strong>{% else %}{{ word }}{% endif %}{% if not loop.last %} {% endif %}{% endfor %}</td>
         <td data-label="Why">{{ item.reason }}<br><small>{{ item.priorityBasis }}</small></td>
         <td class="affected-endpoints" data-label="Affected endpoints">
           {% for target in item.targets %}
@@ -393,6 +393,20 @@
       {% for reason in endpoint.credentialPosture.reasons %}<p>{{ reason }}</p>{% endfor %}
       <table><thead><tr><th>Control</th><th>Collected posture</th><th>Collection</th><th>Source</th></tr></thead><tbody>{% for component in endpoint.credentialPosture.components %}<tr><td>{{ component.label }}</td><td>{{ component.display }}{% for adapter in component.adapters %}<br>Adapter {{ adapter.InterfaceIndex }}: {{ adapter.State }}{% endfor %}</td><td>{{ component.collectionStatus }}</td><td>{{ component.provider }} / {{ component.source }}</td></tr>{% endfor %}</tbody></table>
       {% for limitation in endpoint.credentialPosture.limitations %}<p class="muted">{{ limitation }}</p>{% endfor %}
+      {% set ntlm = endpoint.ntlmAudit %}
+      <h3>NTLM usage audit</h3>
+      <p>Microsoft-Windows-NTLM/Operational · {{ ntlm.state|replace("_", " ") }}{% if ntlm.window %} · {{ ntlm.window }}{% endif %}</p>
+      <p>{{ ntlm.message }}</p>
+      {% if ntlm.auditCount is not none %}
+      <p>Audit events {{ ntlm.auditCount }} · Blocked attempts {{ ntlm.blockedCount }}</p>
+      {% endif %}
+      {% if ntlm.events %}
+      <div class="table-scroll"><table><thead><tr><th>Event ID</th><th>Type</th><th>Traffic</th><th>Count</th></tr></thead><tbody>
+      {% for event in ntlm.events %}<tr><td>{{ event.id }} (v0)</td><td>{{ event.kind }}</td><td>{{ event.direction }}</td><td>{{ event.count }}</td></tr>{% endfor %}
+      </tbody></table></div>
+      {% endif %}
+      <p>Audit policy {{ ntlm.auditStatus }}. {{ ntlm.scope }}</p>
+      <dl class="details-grid">{% for policy in ntlm.policies %}<div><dt>{{ policy.label }}</dt><dd>{{ policy.value }} · {{ policy.source }}</dd></div>{% endfor %}</dl>
       <h3>BitLocker evidence</h3><p>{{ endpoint.bitLocker.presentation.label }}. {{ endpoint.bitLocker.reason }} Source {{ endpoint.bitLocker.provider }}, {{ endpoint.bitLocker.authority }}. Observed {{ endpoint.bitLocker.observedAt or "Unknown" }}.</p>
       <h3>Collected System Information</h3>{% for group, values in endpoint.collectedInformation.items() %}<details><summary>{{ group|replace("_", " ")|title }}</summary><dl class="details-grid">{% for label, value in values.items() %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl></details>{% endfor %}
       {% if model.options.includeTechnicalEvidence %}<h3>Advanced Evidence</h3><details class="technical-evidence"><summary>Normalized evidence, providers, confidence and raw states</summary><pre>{{ endpoint.technicalEvidence|json_pretty }}</pre></details><details><summary>Hashes and audit metadata</summary><dl class="details-grid"><div><dt>Submission</dt><dd class="digest">{{ endpoint.submissionId }}</dd></div><div><dt>Evidence set digest</dt><dd class="digest">{{ endpoint.evidenceSetDigest }}</dd></div><div><dt>Collector build digest</dt><dd class="digest">{{ endpoint.collectorBuildDigest }}</dd></div></dl></details>{% endif %}

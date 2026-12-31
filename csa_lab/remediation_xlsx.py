@@ -10,8 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 _COLUMNS = (
-    ("Prioriteet", 14), ("Arvuti", 25), ("Tegevuse ID", 37), ("Omanik", 14),
-    ("Tegevus", 50), ("Tarkvara", 34), ("Paigaldatud versioonid", 24),
+    ("Prioriteet", 14), ("Leid", 40), ("Mõjutatud arvutid", 30), ("Parandustegevus", 54),
     ("Põhjus", 44), ("Seotud CVE- või kontrolli-ID-d", 31), ("Tootja viited", 52),
     ("Kontrollisamm", 46), ("Vastutaja", 22), ("Tähtaeg", 16), ("Staatus", 18), ("Märkused", 36),
 )
@@ -22,24 +21,35 @@ _INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff
 _ESCAPED_TEXT = re.compile(r"_(?=x[0-9a-fA-F]{4}_)")
 
 
+def _per_device(values):
+    """Keep common values compact and identify every device when values differ."""
+    if len(set(values.values())) == 1:
+        return next(iter(values.values()))
+    return "\n".join(f"{name}: {value or '—'}" for name, value in values.items())
+
+
 def _work_rows(plan):
-    """Keep the plan order within each priority and bind targets by endpoint anchor."""
+    """Project one grouped HTML action per row, retaining installation-specific evidence."""
     for action in sorted(plan, key=lambda row: row["priority"]):
         installations = defaultdict(list)
         for target in action["targets"]:
             installations[target["anchor"]].append(target)
+        findings, identifiers, references = {}, {}, {}
         for endpoint in action["affectedEndpointLinks"]:
+            name = endpoint["name"]
             targets = installations[endpoint["anchor"]]
-            ids = sorted({cve for target in targets for cve in target["cveIds"]})
-            references = sorted({url for target in targets for url in target["vendorAdvisoryUrls"]})
-            yield (
-                action["priority"], endpoint["name"], action["anchorId"], action["owner"], action["action"],
-                "\n".join(target["software"] for target in targets),
-                "\n".join(target["version"] for target in targets),
-                f'{action["priorityBasis"]}\n{action["reason"]}',
-                "\n".join(ids or action["relatedFindings"]), "\n".join(references),
-                action["verificationGuidance"], "", "", "", "",
-            )
+            labels = [f'{target["software"]} {target["version"]}' for target in targets]
+            ids = endpoint["relatedFindings"]
+            if not labels:
+                labels = [action["controlTitles"][key] for key in ids if key in action["controlTitles"]]
+            findings[name] = "\n".join(labels) or action["reason"]
+            identifiers[name] = ", ".join(ids)
+            references[name] = "\n".join(sorted({url for target in targets for url in target["vendorAdvisoryUrls"]}))
+        yield (
+            action["priority"], _per_device(findings), ", ".join(findings), action["action"],
+            f'{action["priorityBasis"]}\n{action["reason"]}', _per_device(identifiers),
+            _per_device(references), action["verificationGuidance"], "", "", "", "",
+        )
 
 
 def _cell(value):

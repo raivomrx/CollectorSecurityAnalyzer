@@ -11,6 +11,91 @@ function Get-CSAProtocolRegistryValue {
     return @{ Value = $value; Source = "REGISTRY" }
 }
 
+# Read only the system fields of known Operational events. The worker
+# returns counts and a status, never event payloads, messages or identities.
+$script:ReadNtlmLog = {
+    param([datetime]$Start, [datetime]$End, [int]$Limit)
+    $channel = 'Microsoft-Windows-NTLM/Operational'
+    $ids = @(4001, 4002, 4003, 8001, 8002, 8003)
+    $counts = @{}
+    $unknown = 0
+    $seen = 0
+    $state = 'READABLE'
+    try {
+        $log = Get-WinEvent -ListLog $channel -ErrorAction Stop
+        if (-not $log.IsEnabled) { return @{ state = 'CHANNEL_DISABLED' } }
+        $filter = @{
+            LogName = $channel; ProviderName = 'Microsoft-Windows-NTLM'
+            Id = $ids; StartTime = $Start; EndTime = $End
+        }
+        Get-WinEvent -FilterHashtable $filter -MaxEvents ($Limit + 1) -ErrorAction Stop | ForEach-Object {
+            $event = $_
+            try {
+                if ($null -ne $event.TimeCreated -and $event.TimeCreated.ToUniversalTime() -ge $Start -and
+                    $event.TimeCreated.ToUniversalTime() -le $End -and $event.Id -in $ids) {
+                    $seen++
+                    if ($seen -gt $Limit) { $state = 'LIMIT_REACHED' }
+                    elseif ($null -eq $event.Version -or $event.Version -ne 0) { $unknown++ }
+                    else {
+                        $key = [string]$event.Id
+                        $counts[$key] = [int]$counts[$key] + 1
+                    }
+                }
+            } finally {
+                if ($event -is [IDisposable]) { $event.Dispose() }
+            }
+        }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingLogsFound,*' -or
+            $_.Exception -is [System.Diagnostics.Eventing.Reader.EventLogNotFoundException]) {
+            return @{ state = 'CHANNEL_MISSING' }
+        }
+        if ($_.Exception -is [System.UnauthorizedAccessException] -or
+            $_.CategoryInfo.Category -eq 'PermissionDenied') { return @{ state = 'ACCESS_DENIED' } }
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound,*') { return @{ state = 'ERROR' } }
+    }
+    if ($unknown -and $state -eq 'READABLE') { $state = 'UNSUPPORTED_VERSION' }
+    return @{ state = $state; counts = $counts; unknownVersions = $unknown }
+}
+
+function Get-CSANtlmOperationalSummary {
+    $end = [datetime]::UtcNow
+    $start = $end.AddDays(-7)
+    $job = $null
+    $result = @{ state = 'ERROR' }
+    try {
+        $job = Start-Job -ScriptBlock $script:ReadNtlmLog -ArgumentList $start, $end, 1000 -ErrorAction Stop
+        if (Wait-Job -Job $job -Timeout 3 -ErrorAction Stop) {
+            $result = Receive-Job -Job $job -ErrorAction Stop
+        } else {
+            $result = @{ state = 'TIMEOUT' }
+        }
+    } catch {
+        $result = @{ state = 'ERROR' }
+    } finally {
+        if ($job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+    }
+    $status = switch ($result.state) {
+        'READABLE' { 'SUCCESS' }
+        'ACCESS_DENIED' { 'ACCESS_DENIED' }
+        'CHANNEL_DISABLED' { 'NOT_AVAILABLE' }
+        'CHANNEL_MISSING' { 'NOT_AVAILABLE' }
+        'ERROR' { 'FAILED' }
+        default { 'PARTIAL' }
+    }
+    $metadata = @{ windowStart = $start.ToString('o'); windowEnd = $end.ToString('o') }
+    if ($result.state -in @('READABLE', 'LIMIT_REACHED', 'UNSUPPORTED_VERSION')) {
+        $metadata.counts = $result.counts
+        $metadata.unknownVersions = $result.unknownVersions
+    }
+    $setting = @{
+        SettingId = 'NTLM_OPERATIONAL_SUMMARY'; Category = 'Protocols'; Value = $result.state
+        Source = 'RUNTIME_STATE'; Status = $status; Provider = 'Microsoft-Windows-NTLM'
+        SourcePath = 'Microsoft-Windows-NTLM/Operational'; ConfiguredValue = $null; Metadata = $metadata
+    }
+    New-CSASetting @setting
+}
+
 function Get-CSAProtocolsEvidence {
     param([string]$PrivacyMode = "Standard")
     $startedAt = (Get-Date).ToUniversalTime()
@@ -59,6 +144,14 @@ function Get-CSAProtocolsEvidence {
             $policy = Get-CSAProtocolRegistryValue "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0" "RestrictSendingNTLMTraffic" 0
             if ([int]$policy.Value -notin @(0, 1, 2)) { throw "Unrecognized NTLM outbound policy" }
             New-CSASetting "NTLM_RESTRICTION_LEVEL" "Protocols" ([int]$policy.Value) $policy.Source "SUCCESS" 85 "Registry" "MSV1_0/RestrictSendingNTLMTraffic"
+        } },
+        @{ Name = "NTLM incoming audit"; Ids = @("NTLM_INCOMING_AUDIT_LEVEL"); Read = {
+            $policy = Get-CSAProtocolRegistryValue "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa\MSV1_0" "AuditReceivingNTLMTraffic" 0
+            if ([int]$policy.Value -notin @(0, 1, 2)) { throw "Unrecognized NTLM incoming audit policy" }
+            New-CSASetting "NTLM_INCOMING_AUDIT_LEVEL" "Protocols" ([int]$policy.Value) $policy.Source "SUCCESS" 85 "Registry" "MSV1_0/AuditReceivingNTLMTraffic"
+        } },
+        @{ Name = "NTLM Operational"; Ids = @("NTLM_OPERATIONAL_SUMMARY"); Read = {
+            Get-CSANtlmOperationalSummary
         } },
         @{ Name = "LM compatibility"; Ids = @("LAN_MANAGER_AUTHENTICATION_LEVEL", "LAN_MANAGER_AUTH_LEVEL"); Read = {
             $policy = Get-CSAProtocolRegistryValue "HKLM:\SYSTEM\CurrentControlSet\Control\Lsa" "LmCompatibilityLevel" 3

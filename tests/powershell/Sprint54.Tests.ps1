@@ -92,12 +92,100 @@ Describe 'Sprint 5.4 structured password policy' {
     }
 }
 
+Describe 'Passive NTLM Operational evidence' {
+    BeforeEach {
+        Mock Get-WinEvent { [pscustomobject]@{ IsEnabled = $true } } -ModuleName Protocols -ParameterFilter { $ListLog }
+    }
+    It 'counts only supported version zero events inside the observation window' {
+        Mock Get-WinEvent {
+            $time = $FilterHashtable.EndTime
+            foreach ($id in @(8001, 8002, 8003, 4001, 4002, 4003)) {
+                [pscustomobject]@{ Id = $id; Version = 0; TimeCreated = $time; Message = "PRIVATE-FIXTURE" }
+            }
+            [pscustomobject]@{ Id = 8001; Version = 0; TimeCreated = $FilterHashtable.StartTime.AddSeconds(-1) }
+            [pscustomobject]@{ Id = 8002; Version = 1; TimeCreated = $time }
+            [pscustomobject]@{ Id = 9999; Version = 0; TimeCreated = $time }
+        } -ModuleName Protocols -ParameterFilter { $FilterHashtable }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $summary = & $script:ReadNtlmLog $end.AddDays(-7) $end 1000
+            $summary.state | Should -Be 'UNSUPPORTED_VERSION'
+            $summary.unknownVersions | Should -Be 1
+            $summary.counts.Count | Should -Be 6
+            foreach ($value in $summary.counts.Values) { $value | Should -Be 1 }
+            ($summary | ConvertTo-Json -Depth 4) | Should -Not -Match 'PRIVATE-FIXTURE'
+        }
+        Should -Invoke Get-WinEvent -ModuleName Protocols -Times 1 -Exactly -ParameterFilter {
+            $FilterHashtable.LogName -eq 'Microsoft-Windows-NTLM/Operational' -and
+            $FilterHashtable.ProviderName -eq 'Microsoft-Windows-NTLM' -and $MaxEvents -eq 1001
+        }
+    }
+    It 'distinguishes an empty readable window from a disabled channel' {
+        Mock Get-WinEvent { } -ModuleName Protocols -ParameterFilter { $FilterHashtable }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $result = & $script:ReadNtlmLog $end.AddDays(-7) $end 1000
+            $result.state | Should -Be 'READABLE'
+            $result.counts.Count | Should -Be 0
+        }
+        Mock Get-WinEvent { [pscustomobject]@{ IsEnabled = $false } } -ModuleName Protocols -ParameterFilter { $ListLog }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $result = & $script:ReadNtlmLog $end.AddDays(-7) $end 1000
+            $result.state | Should -Be 'CHANNEL_DISABLED'
+        }
+    }
+    It 'does not report zero for missing or denied logs' {
+        Mock Get-WinEvent { throw [System.Diagnostics.Eventing.Reader.EventLogNotFoundException]::new() } -ModuleName Protocols -ParameterFilter { $ListLog }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $result = & $script:ReadNtlmLog $end.AddDays(-7) $end 1000
+            $result.state | Should -Be 'CHANNEL_MISSING'
+            $result.ContainsKey('counts') | Should -BeFalse
+        }
+        Mock Get-WinEvent { throw [UnauthorizedAccessException]::new('PRIVATE-FIXTURE') } -ModuleName Protocols -ParameterFilter { $FilterHashtable }
+        Mock Get-WinEvent { [pscustomobject]@{ IsEnabled = $true } } -ModuleName Protocols -ParameterFilter { $ListLog }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $result = & $script:ReadNtlmLog $end.AddDays(-7) $end 1000
+            $result.state | Should -Be 'ACCESS_DENIED'
+            $result.ContainsKey('counts') | Should -BeFalse
+        }
+    }
+    It 'caps the observed window and marks counts as partial' {
+        Mock Get-WinEvent {
+            foreach ($i in 1..3) { [pscustomobject]@{ Id = 8001; Version = 0; TimeCreated = $FilterHashtable.EndTime } }
+        } -ModuleName Protocols -ParameterFilter { $FilterHashtable }
+        InModuleScope Protocols {
+            $end = [datetime]::UtcNow
+            $result = & $script:ReadNtlmLog $end.AddDays(-7) $end 2
+            $result.state | Should -Be 'LIMIT_REACHED'
+            $result.counts['8001'] | Should -Be 2
+        }
+    }
+    It 'discards partial results and retires the worker when the three second budget expires' {
+        Mock Wait-Job { $null } -ModuleName Protocols
+        Mock Receive-Job { throw "Results must not be used" } -ModuleName Protocols
+        InModuleScope Protocols {
+            $before = @(Get-Job | ForEach-Object Id)
+            $setting = Get-CSANtlmOperationalSummary
+            $setting.effectiveValue | Should -Be 'TIMEOUT'
+            $setting.collectionStatus | Should -Be 'PARTIAL'
+            $setting.metadata.ContainsKey('counts') | Should -BeFalse
+            @(Get-Job | Where-Object Id -NotIn $before).Count | Should -Be 0
+        }
+        Should -Invoke Wait-Job -ModuleName Protocols -Times 1 -Exactly -ParameterFilter { $Timeout -eq 3 }
+        Should -Invoke Receive-Job -ModuleName Protocols -Times 0 -Exactly
+    }
+}
+
 Describe 'Sprint 5.4 protocol provider isolation' {
     BeforeEach {
         Mock Get-SmbServerConfiguration { throw [UnauthorizedAccessException]::new('denied') } -ModuleName Protocols
         Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature=$true; EnableInsecureGuestLogons=$false } } -ModuleName Protocols
         Mock Get-WindowsOptionalFeature { throw [UnauthorizedAccessException]::new('denied') } -ModuleName Protocols
         Mock Get-CSAProtocolRegistryValue { param($Path,$Name,$Default) @{Value=$Default;Source='DEFAULT'} } -ModuleName Protocols
+        Mock Get-CSANtlmOperationalSummary { New-CSASetting 'NTLM_OPERATIONAL_SUMMARY' 'Protocols' 'CHANNEL_MISSING' 'RUNTIME_STATE' 'NOT_AVAILABLE' } -ModuleName Protocols
         Mock Get-CimInstance { [pscustomobject]@{ InterfaceIndex=1; TcpipNetbiosOptions=0 } } -ModuleName Protocols
     }
     It 'collects LLMNR NTLM WPAD and adapters after SMB server denial' {

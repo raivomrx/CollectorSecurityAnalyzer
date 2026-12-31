@@ -139,7 +139,7 @@
     {
       "capabilityId": "COL-PROTOCOLS-001",
       "name": "Windows network protocol policy",
-      "description": "Collects LLMNR, NBT-NS, SMB and NTLM policy evidence without active traffic.",
+      "description": "Collects LLMNR, NBT-NS, SMB and NTLM policy evidence and bounded NTLM Operational event counts without active traffic.",
       "supportedOperatingSystems": ["Windows 11"],
       "minimumPrivilege": "STANDARD_USER",
       "collectionMethod": "POWERSHELL",

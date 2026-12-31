@@ -472,6 +472,68 @@ class Sprint54PostureTests(unittest.TestCase):
         self.assertEqual([row["cveId"] for row in sorted(reversed(rows), key=_cve_security_order)], ["urgent", "planned"])
 
 
+class PassiveNtlmTests(unittest.TestCase):
+    @staticmethod
+    def summary(state="READABLE", counts=None, unknown=0):
+        status = {"READABLE": "SUCCESS", "ACCESS_DENIED": "ACCESS_DENIED", "CHANNEL_MISSING": "NOT_AVAILABLE",
+                  "CHANNEL_DISABLED": "NOT_AVAILABLE", "ERROR": "FAILED"}.get(state, "PARTIAL")
+        metadata = {"windowStart": "2026-12-24T10:00:00Z", "windowEnd": "2026-12-31T10:00:00Z"}
+        if state in {"READABLE", "UNSUPPORTED_VERSION", "LIMIT_REACHED"}:
+            metadata.update(counts=counts or {}, unknownVersions=unknown)
+        return {"settingId": "NTLM_OPERATIONAL_SUMMARY", "category": "Protocols",
+                "configuredValue": None, "effectiveValue": state, "source": "RUNTIME_STATE",
+                "collectionStatus": status, "confidence": 90, "provider": "Microsoft-Windows-NTLM",
+                "sourcePath": "Microsoft-Windows-NTLM/Operational", "metadata": metadata,
+                "collectedAt": "2026-12-31T10:00:01Z"}
+
+    def test_log_visibility_and_audit_policy_are_independent(self):
+        from evidence.ntlm import ntlm_audit
+        outgoing = {"settingId": "NTLM_RESTRICTION_LEVEL", "effectiveValue": 1,
+                    "collectionStatus": "SUCCESS", "source": "REGISTRY"}
+        incoming = {**outgoing, "settingId": "NTLM_INCOMING_AUDIT_LEVEL", "effectiveValue": 0}
+        def result(*rows):
+            return ntlm_audit({"networkConfiguration": {"settings": list(rows)}})
+
+        data = result(outgoing, incoming, self.summary(counts={"4002": 1, "8001": 2}))
+        self.assertEqual((data["auditCount"], data["blockedCount"]), (2, 1))
+        self.assertEqual([row["id"] for row in data["events"]], ["8001", "4002"])
+        self.assertIn("Local registry", data["policies"][0]["source"])
+        self.assertIn("No matching events", result(outgoing, self.summary())["message"])
+        self.assertIn("No matching events", result({**incoming, "effectiveValue": 2}, self.summary())["message"])
+        for rows in ([], [{**outgoing, "source": "DEFAULT"}], [{**outgoing, "source": "UNKNOWN"}],
+                     [{**outgoing, "effectiveValue": 0}, incoming]):
+            data = result(*rows, self.summary())
+            self.assertIn("Limited visibility", data["message"])
+            self.assertNotIn("No matching events", data["message"])
+        for state in ("CHANNEL_MISSING", "CHANNEL_DISABLED", "ACCESS_DENIED", "TIMEOUT", "ERROR"):
+            data = result(outgoing, self.summary(state))
+            self.assertEqual(data["state"], state)
+            self.assertIsNone(data["auditCount"])
+            self.assertIsNone(data["blockedCount"])
+            self.assertNotIn("No matching events", data["message"])
+        self.assertEqual(result(outgoing)["state"], "NOT_COLLECTED")
+        partial = result(outgoing, self.summary("UNSUPPORTED_VERSION", {"4001": 1}, 2))
+        self.assertEqual((partial["auditCount"], partial["blockedCount"]), (0, 1))
+        self.assertIn("Unrecognized", partial["message"])
+        self.assertIn("1,000", result(outgoing, self.summary("LIMIT_REACHED", {"8002": 1000}))["message"])
+
+    def test_raw_log_fields_and_unverified_event_types_are_rejected(self):
+        from collector_schema.validation import CollectorSchemaError, _validate_setting
+        _validate_setting(self.summary(counts={"8001": 2}))
+        protected = self.summary(counts={"4001": 1})
+        protected["errorMessage"] = "Diagnostic detail withheld by privacy policy."
+        _validate_setting(protected)
+        with self.assertRaises(CollectorSchemaError):
+            _validate_setting({**protected, "errorMessage": "PRIVATE-FIXTURE"})
+        for extra in ({"message": "PRIVATE-FIXTURE"}, {"counts": {"7001": 1}},
+                      {"counts": {"8001": -1}}, {"counts": {"8002": 1001}},
+                      {"windowStart": "2025-01-01T10:00:00Z"}, {"unknownVersions": 1}):
+            setting = self.summary()
+            setting["metadata"].update(extra)
+            with self.assertRaises(CollectorSchemaError):
+                _validate_setting(setting)
+
+
 class Sprint54ReportIntegrationTests(Sprint5TestCase):
     def test_accepted_protocol_evidence_reaches_credential_posture_and_html(self):
         from csa_console.submission import SubmissionService
@@ -487,6 +549,7 @@ class Sprint54ReportIntegrationTests(Sprint5TestCase):
             evidence["security"]["settings"].append({"settingId": name, "category": "Protocols", "configuredValue": value,
                 "effectiveValue": value, "source": "RUNTIME_STATE", "collectionStatus": "SUCCESS", "confidence": 90,
                 "provider": "Structured test provider", "collectedAt": evidence["collectionCompletedAt"]})
+        evidence["security"]["settings"].append(PassiveNtlmTests.summary(counts={"8002": 3, "4001": 1}))
         aid, sid = self.assessment.assessment_id, "SUB-SPRINT54-REPORT"
         service = SubmissionService(self.storage)
         nonce = service.request_nonce(aid, self.session.session_id, sid, self.token, "127.0.0.1")
@@ -503,6 +566,14 @@ class Sprint54ReportIntegrationTests(Sprint5TestCase):
         self.assertIn("Credential Exposure Posture", html)
         self.assertIn("not proven credential exploitability", html)
         self.assertIn("Allow outbound NTLM", html)
+        self.assertIn("NTLM usage audit", html)
+        self.assertIn("Audit events 3 · Blocked attempts 1", html)
+        self.assertIn("8002 (v0)", html)
+        self.assertIn("4001 (v0)", html)
+        self.assertIn("2026-12-24T10:00:00 – 2026-12-31T10:00:00 UTC", html)
+        from csa_lab.service import LabApplicationService
+        dashboard, = LabApplicationService(self.storage.root).dashboard(aid)
+        self.assertEqual(dashboard.ntlm_audit, generator.build_model(aid)["endpoints"][0]["ntlmAudit"])
 
 
 if __name__ == "__main__":

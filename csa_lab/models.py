@@ -180,3 +180,4 @@ class EndpointDashboardItem:
     cve_summary: dict[str, Any] = field(default_factory=dict)
     analysis_error: dict[str, Any] = field(default_factory=dict)
     display_name: str = ""
+    ntlm_audit: dict[str, Any] = field(default_factory=dict)
