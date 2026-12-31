@@ -8,6 +8,19 @@
 {% macro action_links(item) -%}
   {% for action in item.actionLinks %}<a href="#{{ action.anchor }}">{{ action.priority }} action{% if item.actionLinks|length > 1 %} · {{ loop.index }}{% endif %}</a>{% endfor %}
 {%- endmacro %}
+{% macro software_guidance(installations) -%}
+  {% for item in installations %}
+    {% if installations|length > 1 %}<p>{{ item.architecture or "Installation" }} · {{ item.cveIds|join(", ") }}</p>{% endif %}
+    <p>{{ item.recommendation }}</p>
+    <div class="finding-actions">{{ action_links(item) }}</div>
+    {% if item.vendorAdvisoryUrls %}
+      <details class="vendor-guidance">
+        <summary>Vendor advisories ({{ item.vendorAdvisoryUrls|length }})</summary>
+        <ul class="advisory-links">{% for url in item.vendorAdvisoryUrls %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ul>
+      </details>
+    {% endif %}
+  {% endfor %}
+{%- endmacro %}
 {% macro risk_link(endpoint) -%}
   {% set risk = endpoint.risk %}
   {% set cause = endpoint.riskCause %}
@@ -237,16 +250,21 @@
           <header><span class="severity severity-{{ item.severity|lower }}">{{ item.severity }}</span><span>{{ item.displayId|default(item.ruleId) }}</span></header>
           <h3>{{ item.title }}</h3>
           <p class="endpoint-links">{% for endpoint in item.endpointLinks %}<a href="#{{ endpoint.anchor }}">{{ endpoint.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
-          <p>{{ item.recommendation }}</p>
-          <div class="finding-actions">{{ action_links(item) }}</div>
+          {% if item.kind != "SOFTWARE_CVE" %}
+            <p>{{ item.recommendation }}</p>
+            <div class="finding-actions">{{ action_links(item) }}</div>
+          {% endif %}
           <details id="finding-details-{{ item.anchorId }}" class="finding-detail">
             <summary>{% if item.kind == "SOFTWARE_CVE" %}{{ item.cveCount }} confirmed CVEs{% else %}Finding details{% endif %}</summary>
             <div class="details-content">
               {% for observation in item.observations %}
+              <section class="finding-observation">
               <p><strong>{{ observation.endpoint }}</strong> · {{ observation.summary }}</p>
               {% if item.kind == "SOFTWARE_CVE" %}
+              {{ software_guidance(observation.guidance) }}
               <p>{% for cve in observation.evidence.confirmedCveIds %}<a href="https://www.cve.org/CVERecord?id={{ cve }}">{{ cve }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
               {% elif observation.evidence %}<details><summary>Observed evidence for {{ observation.endpoint }}</summary><pre>{{ observation.evidence|json_pretty }}</pre></details>{% endif %}
+              </section>
               {% endfor %}
               {% if item.kind == "SOFTWARE_CVE" and item.softwareAnchor %}<a href="#{{ item.softwareAnchor }}">Version and advisory evidence</a>{% endif %}
               {% if item.frameworkLinks %}<p>Framework traceability {% for link in item.frameworkLinks %}<a href="#{{ link.anchor }}">{{ link.label }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
@@ -324,7 +342,7 @@
           </a>
         </h4>
         {% if item.software is defined %}
-        <p>{{ item.recommendation }}</p>
+        {{ software_guidance(item.guidance) }}
         <details><summary>{{ item.cveIds|length }} confirmed CVEs</summary>
           <p>{% for cve in item.cveIds %}<a href="https://www.cve.org/CVERecord?id={{ cve }}">{{ cve }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
         </details>
@@ -333,8 +351,8 @@
         <p>{{ item.control.knowledge.recommendation }}</p>
         <p>{{ item.control.verification }}</p>
         {% if model.options.includeTechnicalEvidence %}<details><summary>Evidence for this finding</summary><pre>{{ item.control.finding.evidence|json_pretty }}</pre></details>{% endif %}
-        {% endif %}
         <div class="finding-actions">{{ action_links(item) }}</div>
+        {% endif %}
       </article>
       {% else %}<p>No failed or warning security finding was recorded.</p>{% endfor %}
       <h3>Control Results</h3><details><summary>View control results</summary><div class="table-scroll"><table><thead><tr><th>Rule</th><th>Title</th><th>Status</th><th>Severity</th><th>Verification / evidence follow-up</th></tr></thead><tbody>{% for audit_finding in endpoint.findings if audit_finding.finding.rule_id != "CVE-001" %}{% set finding = audit_finding.finding %}{% set knowledge = audit_finding.knowledge %}<tr><td>{{ finding.rule_id }}</td><td>{{ knowledge.title }}</td><td>{{ finding.status }}</td><td>{{ finding.severity }}</td><td>{{ audit_finding.verification }}</td></tr>{% endfor %}</tbody></table></div></details>

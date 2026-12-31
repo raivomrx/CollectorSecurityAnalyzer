@@ -195,7 +195,12 @@ class ReportSemanticsTests(Sprint5TestCase):
         self.assertEqual(concrete[0]["cveIds"], ["CVE-2026-0001", "CVE-2026-0002"])
         self.assertEqual(concrete[0]["affectedEndpointCount"], 2)
         self.assertIn("1.0", concrete[0]["recommendation"])
-        self.assertIn("2.1", concrete[0]["recommendation"])
+        self.assertEqual(concrete[0]["fixedVersions"], ["2.1"])
+        self.assertNotIn("2.1", concrete[0]["recommendation"])
+        for device in concrete[0]["affectedDevices"].values():
+            guidance, = device["guidance"]
+            self.assertIsNone(guidance["fixedVersion"])
+            self.assertIn("vendor guidance", guidance["recommendation"])
         self.assertIn("CVE-2026-0001", concrete[0]["verification"])
         self.assertTrue(concrete[0]["displayId"].startswith("SW-VULN-"))
         for endpoint_model in model["endpoints"]:

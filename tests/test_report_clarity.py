@@ -11,7 +11,9 @@ from unittest import mock
 from csa_console.pipeline import ConsoleAnalysisPipeline
 from csa_console.submission import SubmissionService
 from csa_lab.bitlocker_presentation import bitlocker_presentation
-from csa_lab.unified_report import UnifiedReportGenerator, _finding_observations, _software_security_findings
+from csa_lab.unified_report import (
+    UnifiedReportGenerator, _finding_observations, _installation_fix, _software_security_findings,
+)
 from evidence.bitlocker import resolve_bitlocker
 from knowledge.repository import KnowledgeRepository
 from risk import AuditFinding, Finding, Severity, Status
@@ -181,14 +183,41 @@ class BitLockerPresentationTests(TestCase):
 
 
 class ReportClarityTests(Sprint5TestCase):
-    def test_same_windows_name_does_not_transfer_cves_or_severity_between_devices(self):
+    def test_common_fix_requires_compatible_vendor_evidence_for_every_confirmed_cve(self):
+        first = {
+            "normalizedProduct": "Demo", "normalizedVendor": "Vendor", "evaluatedVersion": "2.4.2",
+            "fixedVersions": ["2.5.0", "2.7.0"], "architecture": "x64",
+        }
+        source = {"state": "AFFECTED", "fixedVersion": "2.5.0", "ranges": [{"branch": "2", "architecture": "x64"}]}
+        second = {**first, "fixedVersions": ["2.5.0"], "discoveryEvidence": [source]}
+        self.assertEqual(_installation_fix([first, second]), "2.5.0")
+        for invalid in (
+            {**source, "stale": True}, {**source, "ranges": [{"branch": "3"}]},
+            {**source, "ranges": [{"architecture": "x86"}]},
+        ):
+            self.assertIsNone(_installation_fix([first, {**second, "discoveryEvidence": [invalid]}]))
+        self.assertIsNone(_installation_fix([first]))
+        self.assertIsNone(_installation_fix([second, {**first, "fixedVersions": ["2.7.0"]}]))
+        self.assertIsNone(_installation_fix([second, {**first, "fixedVersions": []}]))
+
+    def test_same_windows_name_keeps_each_device_fix_and_advisory(self):
+        self._check_shared_application("2.7.0")
+
+    def test_same_windows_name_does_not_borrow_a_missing_fix(self):
+        self._check_shared_application(None)
+
+    def _check_shared_application(self, second_fix):
         original = clarity_software
+        fixes = ("2.5.0", second_fix)
+        advisories = ("https://vendor.example/security/first", "https://vendor.example/security/second")
 
         def software(index):
             rows = original(index)
             row = analyzed_product("Shared Application", terminal="COMPLETED", matches=("AFFECTED",))
             row["cveDetails"][0].update(
-                cveId=f"CVE-2099-8000{index}", severity="CRITICAL" if index == 0 else "HIGH"
+                cveId=f"CVE-2099-8000{index}", severity="CRITICAL" if index == 0 else "HIGH",
+                fixedVersions=[fixes[index]] if fixes[index] else [],
+                vendorAdvisoryUrls=[advisories[index]],
             )
             rows[0] = row
             return rows
@@ -205,6 +234,7 @@ class ReportClarityTests(Sprint5TestCase):
         self.assertEqual({link["anchor"] for link in shared["endpointLinks"]},
                          {item["anchorId"] for item in devices})
         html = generator.generate(aid).read_text(encoding="utf-8")
+        card = html.split(f'id="finding-details-{shared["anchorId"]}"', 1)[1].split("</article>", 1)[0]
         for index, device in enumerate(devices):
             own, = [row for row in device["deviceFindings"] if row.get("software") == "Shared Application"]
             self.assertEqual(own["severity"], ("CRITICAL", "HIGH")[index])
@@ -215,8 +245,31 @@ class ReportClarityTests(Sprint5TestCase):
             self.assertIn(f'href="#finding-details-{shared["anchorId"]}"', section)
             self.assertIn("Shared Application 2.4.2", section)
             self.assertIn(own["recommendation"], section)
+            if fixes[index]:
+                self.assertIn(fixes[index], own["recommendation"])
+            else:
+                self.assertIn("vendor guidance", own["recommendation"])
+                self.assertIsNone(own["guidance"][0]["fixedVersion"])
+            if fixes[1-index]:
+                self.assertNotIn(fixes[1-index], section)
+            self.assertIn(f'href="{advisories[index]}"', section)
+            self.assertNotIn(advisories[1-index], section)
             self.assertTrue(own["actionLinks"])
-            self.assertIn(f'href="#{own["actionLinks"][0]["anchor"]}"', section)
+            action, = own["actionLinks"]
+            self.assertIn(f'href="#{action["anchor"]}"', section)
+            target, = [row for row in model["remediationPlan"] if row["anchorId"] == action["anchor"]]
+            self.assertEqual([device["anchorId"]], [item["anchor"] for item in target["targets"]])
+            self.assertEqual(target["relatedFindings"], own["cveIds"])
+            self.assertIn(advisories[index], target["sources"])
+            self.assertNotIn(advisories[1-index], target["sources"])
+            guidance = card.split(f'<strong>{device["displayName"]}</strong>', 1)[1].split("</section>", 1)[0]
+            self.assertIn(own["recommendation"], guidance)
+            self.assertIn(f'href="{advisories[index]}"', guidance)
+            self.assertIn(f'href="#{action["anchor"]}"', guidance)
+            self.assertNotIn(f'CVE-2099-8000{1-index}', guidance)
+            self.assertNotIn(advisories[1-index], guidance)
+            if fixes[1-index]:
+                self.assertNotIn(fixes[1-index], guidance)
 
     def test_lower_severities_are_visible_when_no_critical_or_high_findings_exist(self):
         generator = prepare_clarity_report(self)

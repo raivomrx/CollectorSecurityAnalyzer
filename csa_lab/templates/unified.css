@@ -226,6 +226,8 @@ h3 { font-size: 18px; }
 .antivirus-detail dt { color: var(--muted); }
 .antivirus-detail dd { margin: 0; }
 .finding-actions a { display: inline-block; margin-right: 12px; }
+.finding-observation + .finding-observation { border-top: 1px solid var(--border); margin-top: 14px; }
+.vendor-guidance { margin-top: 8px; overflow-wrap: anywhere; }
 .metric span { display: block; color: var(--muted); }
 .metric strong { display: block; margin-top: 8px; font-size: 27px; overflow-wrap: break-word; }
 .metric strong.metric-state { font-size: 20px; line-height: 1.25; }

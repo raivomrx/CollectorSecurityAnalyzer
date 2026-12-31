@@ -36,6 +36,7 @@ from evidence.administrative_privileges import administrative_privilege_posture
 from software.identity import canonical_family
 from software.intelligence_worklist import intelligence_worklist
 from software.scope import coverage_bridge
+from software.version import compare_applicability_versions
 from cve.discovery_metrics import discovery_metrics
 from cve.discovery_snapshot import safe_https
 from cve.discovery import node_fixed_release
@@ -1248,11 +1249,11 @@ def _software_security_findings(
             },
         )
         device = row["devices"].setdefault(relationship["deviceId"], {
-            "name": relationship["endpoint"], "cveIds": set(), "softwareAnchors": set(),
+            "name": relationship["endpoint"], "cveIds": set(), "installations": defaultdict(list),
             "severity": relationship["severity"],
         })
         device["cveIds"].add(relationship["cveId"])
-        device["softwareAnchors"].add(relationship["softwareAnchor"])
+        device["installations"][relationship["softwareAnchor"]].append(relationship)
         if SEVERITY_ORDER.get(relationship["severity"], 9) < SEVERITY_ORDER.get(device["severity"], 9):
             device["severity"] = relationship["severity"]
         row["cveIds"].add(relationship["cveId"])
@@ -1273,7 +1274,11 @@ def _software_security_findings(
         devices = {
             device_id: {
                 "name": device["name"], "cveIds": sorted(device["cveIds"]),
-                "softwareAnchors": sorted(device["softwareAnchors"]),
+                "softwareAnchors": sorted(device["installations"]),
+                "guidance": [
+                    _installation_guidance(rows)
+                    for _, rows in sorted(device["installations"].items())
+                ],
                 "severity": device["severity"] if device["severity"] in SEVERITY_ORDER else "MEDIUM",
             }
             for device_id, device in sorted(row["devices"].items())
@@ -1293,11 +1298,6 @@ def _software_security_findings(
         recommendation = (
             f"Update {software} {version} to a vendor-supported non-affected version."
         )
-        if row["fixedVersions"]:
-            recommendation += (
-                " Vendor-listed fixed versions: " + ", ".join(sorted(row["fixedVersions"]))
-                + ". Verify the applicable release branch against the vendor advisory."
-            )
         verification = (
             f"Collect again to verify the installed {software} version, then rerun CVE "
             "analysis and confirm that " + ", ".join(cve_ids[:3])
@@ -3417,33 +3417,105 @@ def _remediation_plan(
             for row in sorted([*grouped.values(), *(software_actions or [])], key=_action_order)]
 
 
+def _runtime_fixes(relation):
+    """Keep only published patches for this supported Windows runtime and architecture."""
+    installed = stable_parts(relation["evaluatedVersion"])
+    family = relation.get("runtimeFamily")
+    if (not family or not installed or relation["reviewState"] != "AFFECTED"
+            or relation.get("lifecycleStatus") not in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
+        return set()
+    proven = {entry["fixedVersion"] for entry in relation.get("discoveryEvidence", [])
+              if entry.get("state") == "AFFECTED" and not entry.get("stale") and entry.get("fixedVersion")
+              and entry.get("provider") in {"MSRC", "OSV", "GITHUB_ADVISORY"}}
+    return {
+        version for version in relation["fixedVersions"]
+        if version in proven and (parts := stable_parts(version))
+        and parts[:2] == installed[:2] and parts > installed
+        and is_published_windows_runtime(family, version, relation.get("architecture"))
+    }
+
+
+def _installation_fix(relationships):
+    """Recommend one release only when it addresses every confirmed CVE on this installation."""
+    first = relationships[0]
+    if first.get("lifecycleStatus") == "OUT_OF_SUPPORT":
+        return None
+    if _is_node(first):
+        if first.get("lifecycleStatus") not in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}:
+            return None
+        return node_fixed_release(relationships)
+    if first.get("runtimeFamily"):
+        patches = [_runtime_fixes(row) for row in relationships]
+        if all(patches):
+            return max(set.union(*patches), key=stable_parts)
+        return None
+    common = set.intersection(*(set(row["fixedVersions"]) for row in relationships))
+    if len(common) != 1:
+        return None
+    candidate, = common
+    installed = first["evaluatedVersion"]
+    if compare_applicability_versions(installed, candidate).order != -1:
+        return None
+    for row in relationships:
+        evidence = row.get("discoveryEvidence", [])
+        if evidence and not any(_supports_fix(row, source, candidate) for source in evidence):
+            return None
+    return candidate
+
+
+def _supports_fix(relation, source, candidate):
+    """Respect the branch and architecture of the advisory that supplied the fix."""
+    if (source.get("fixedVersion") != candidate or source.get("state") != "AFFECTED"
+            or source.get("stale")):
+        return False
+    for scope in source.get("ranges") or [{}]:
+        if not isinstance(scope, dict) or scope.get("fixed") not in (None, candidate):
+            continue
+        if scope.get("architecture") and scope["architecture"] != relation.get("architecture"):
+            continue
+        branch = scope.get("branch")
+        if not branch or (relation["evaluatedVersion"].startswith(branch + ".")
+                          and candidate.startswith(branch + ".")):
+            return True
+    return False
+
+
+def _installation_guidance(relationships):
+    first = relationships[0]
+    version = _installation_fix(relationships)
+    product = f"{first['software']} {first['installedVersion']}"
+    if version:
+        recommendation = f"Update {product} to vendor-listed fixed version {version}."
+    else:
+        recommendation = (
+            f"Check vendor guidance for {product}. Select a supported release or mitigation "
+            "that addresses all listed CVEs for this installation."
+        )
+    return {
+        "anchor": first["softwareAnchor"], "architecture": first.get("architecture"),
+        "cveIds": sorted(row["cveId"] for row in relationships),
+        "fixedVersion": version, "recommendation": recommendation,
+        "vendorAdvisoryUrls": sorted({url for row in relationships for url in row["vendorAdvisoryUrls"]}),
+    }
+
+
 def _software_remediation(endpoints, relationships):
     """Keep distinct update paths, review actions and support migrations."""
     grouped = {}
-    node_branches = defaultdict(list)
+    node_installations = defaultdict(list)
     for relation in relationships:
         if (_is_node(relation) and relation["reviewState"] != "REVIEW_REQUIRED"
                 and relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
-            node_branches[relation["evaluatedVersion"].split(".")[0]].append(relation)
-    node_updates = {branch: node_fixed_release(rows) for branch, rows in node_branches.items()}
+            node_installations[relation["softwareAnchor"]].append(relation)
+    node_updates = {anchor: node_fixed_release(rows) for anchor, rows in node_installations.items()}
     runtime_fixes = defaultdict(set)
-    runtime_groups = {}
+    runtime_cves = set()
     for relation in relationships:
-        installed = stable_parts(relation["evaluatedVersion"])
-        family = relation.get("runtimeFamily")
-        if (not family or not installed or relation["reviewState"] != "AFFECTED"
-                or relation.get("lifecycleStatus") not in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}):
-            continue
-        architecture = relation.get("architecture")
-        proven = {entry["fixedVersion"] for entry in relation.get("discoveryEvidence", [])
-                  if entry.get("state") == "AFFECTED" and not entry.get("stale") and entry.get("fixedVersion")
-                  and entry.get("provider") in {"MSRC", "OSV", "GITHUB_ADVISORY"}}
-        fixes = {version for version in relation["fixedVersions"] if version in proven and (parts := stable_parts(version))
-                 and parts[:2] == installed[:2] and parts > installed and is_published_windows_runtime(family, version, architecture)}
+        fixes = _runtime_fixes(relation)
         if fixes:
-            key = family, architecture, installed[:2]
-            runtime_fixes[key].update(fixes)
-            runtime_groups[relation["softwareAnchor"], relation["cveId"]] = key
+            anchor = relation["softwareAnchor"]
+            runtime_fixes[anchor].update(fixes)
+            runtime_cves.add((anchor, relation["cveId"]))
 
     def add(key, row, endpoint, anchor, label, identifiers, sources=()):
         group = grouped.setdefault(key, {
@@ -3468,12 +3540,12 @@ def _software_remediation(endpoints, relationships):
         key_path = fixes or (version,)
         if not review and _is_node(relation):
             supported = relation.get("lifecycleStatus") in {"SUPPORTED", "NEARING_END_OF_SUPPORT"}
-            shared = node_updates.get(version.split(".")[0]) if supported else None
+            shared = node_updates.get(relation["softwareAnchor"]) if supported else None
             update = (shared or node_fixed_release([relation])) if supported else None
             fixes = (update,) if update else ()
             key_path = fixes or (version, relation["cveId"])
-        if runtime_group := runtime_groups.get((relation["softwareAnchor"], relation["cveId"])):
-            fixes = (max(runtime_fixes[runtime_group], key=stable_parts),)
+        if (relation["softwareAnchor"], relation["cveId"]) in runtime_cves:
+            fixes = (max(runtime_fixes[relation["softwareAnchor"]], key=stable_parts),)
             key_path = fixes
         key = (vendor.casefold(), product.casefold(), architecture, "review" if review else "update", key_path)
         if review:
@@ -3558,7 +3630,10 @@ def _is_node(relation):
 def _link_endpoint_findings(endpoints, fleet_findings, plan):
     """Project shared findings onto the installations and controls of each device."""
     controls = {item["ruleId"]: item for item in fleet_findings if item.get("kind") != "SOFTWARE_CVE"}
-    actions = {action["anchorId"]: action for action in plan}
+    actions = defaultdict(list)
+    for action in plan:
+        for target in action.get("installationCves", []):
+            actions[target["anchor"]].append((set(target["cveIds"]), action))
     for endpoint in endpoints:
         device_id = endpoint["deviceId"]
         rows = []
@@ -3572,16 +3647,21 @@ def _link_endpoint_findings(endpoints, fleet_findings, plan):
                 })
         for group in endpoint["softwareSecurityFindings"]:
             evidence = group["affectedDevices"][device_id]
-            anchors = set(evidence["softwareAnchors"])
-            links = [
-                link for link in group["actionLinks"]
-                if any(item["anchor"] in anchors for item in actions[link["anchor"]]["installationCves"])
-            ]
+            links = {}
+            for guidance in evidence["guidance"]:
+                guidance["actionLinks"] = [
+                    {"anchor": action["anchorId"], "priority": action["priority"]}
+                    for ids, action in actions[guidance["anchor"]]
+                    if ids.intersection(guidance["cveIds"])
+                ]
+                links.update((link["anchor"], link) for link in guidance["actionLinks"])
             rows.append({
                 "severity": evidence["severity"], "anchor": group["anchorId"],
                 "software": group["software"], "version": group["installedVersion"],
-                "cveIds": evidence["cveIds"], "recommendation": group["recommendation"],
-                "actionLinks": links,
+                "cveIds": evidence["cveIds"], "guidance": evidence["guidance"],
+                "recommendation": evidence["guidance"][0]["recommendation"] if len(evidence["guidance"]) == 1
+                else group["recommendation"],
+                "actionLinks": list(links.values()),
             })
         rows.sort(key=lambda row: (SEVERITY_ORDER.get(row["severity"], 9), row["anchor"]))
         endpoint["deviceFindings"] = rows
@@ -3606,6 +3686,7 @@ def _finding_observations(
             observations.append({
                 "endpoint": endpoint["displayName"],
                 "status": "CONFIRMED",
+                "guidance": device["guidance"],
                 "summary": f"Installed {finding['software']} {finding['installedVersion']} has {len(observed_cves)} confirmed applicable CVEs.",
                 "evidence": {"confirmedCveIds": sorted(observed_cves)},
             })
